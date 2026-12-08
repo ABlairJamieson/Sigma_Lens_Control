@@ -82,7 +82,7 @@ fi
 log "Target: ${HOSTNAME}, eth0=${ETH0_ADDRESS}"
 log "Installing Debian packages"
 run "${SUDO[@]}" apt-get update
-run "${SUDO[@]}" apt-get install -y python3-venv python3-opencv python3-numpy python3-serial systemd udev git ca-certificates
+run "${SUDO[@]}" apt-get install -y python3-venv python3-opencv python3-numpy python3-serial python3-smbus systemd udev git ca-certificates
 
 log "Staging latest published Teensy release (no upload)"
 if (( EUID == 0 )); then
@@ -91,8 +91,8 @@ else
     run python3 "$REPO_ROOT/tools/update_teensy.py" --camera-id "$CAMERA_ID" --prepare-only
 fi
 
-log "Granting the bridge account USB serial access"
-run "${SUDO[@]}" usermod -aG dialout photogrammetry
+log "Granting the bridge account hardware access"
+run "${SUDO[@]}" usermod -aG dialout,gpio photogrammetry
 
 log "Installing SDK under /opt/asi"
 run "${SUDO[@]}" install -d -m 0755 /opt/asi/ASI_linux_mac_SDK_V1.41

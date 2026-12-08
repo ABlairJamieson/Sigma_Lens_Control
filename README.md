@@ -104,6 +104,23 @@ The script assumes the repository is at
 differs, adjust the `WorkingDirectory` and `ExecStart` paths in the service
 templates before provisioning.
 
+### BeagleY TMP117 temperature telemetry
+
+The provisioning script installs `python3-smbus` and adds `photogrammetry` to
+the `gpio` group so the bridge can read the optional TMP117 sensor on the
+BeagleY header. The expected wiring is physical pins 1 (3.3 V), 3 (SDA), 5
+(SCL), and 9 (GND); the current sensor assembly uses address `0x48` on I2C
+bus 1. The ASI bridge reports the value as `beagley_temperature_c` in its
+normal `status` diagnostics response, and the GUI displays/logs it alongside
+the camera diagnostics. Boards without a sensor remain supported; their
+diagnostics report the read error without stopping the bridge.
+
+For a manual hardware check:
+
+```bash
+sudo i2cdetect -y -r 1 0x48 0x48
+```
+
 ## 2. Configure Beagley Ethernet manually
 
 Create:
