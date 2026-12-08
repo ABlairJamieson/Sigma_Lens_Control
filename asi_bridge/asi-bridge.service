@@ -6,6 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=photogrammetry
+SupplementaryGroups=i2c gpio
 WorkingDirectory=/home/photogrammetry/Sigma_Lens_Control/asi_bridge
 ExecStart=/home/photogrammetry/Sigma_Lens_Control/.venv/bin/python /home/photogrammetry/Sigma_Lens_Control/asi_bridge/asi_bridge.py
 Restart=always

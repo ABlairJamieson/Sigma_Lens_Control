@@ -92,7 +92,7 @@ else
 fi
 
 log "Granting the bridge account hardware access"
-run "${SUDO[@]}" usermod -aG dialout,gpio photogrammetry
+run "${SUDO[@]}" usermod -aG dialout,gpio,i2c photogrammetry
 
 log "Installing SDK under /opt/asi"
 run "${SUDO[@]}" install -d -m 0755 /opt/asi/ASI_linux_mac_SDK_V1.41

@@ -476,16 +476,17 @@ class ASIBridge:
         """Read advertised controls only; never change cooling or acquisition settings."""
         result = {"sampled_at": datetime.now().astimezone().isoformat(),
                   "sensor_temperature_c": None, "fpga_temperature_c": None,
-                  "beagley_temperature_c": None, "beagley_temperature_available": False,
+                  "camera_fpga_heatsink_temperature_c": None,
+                  "camera_fpga_heatsink_temperature_available": False,
                   "fpga_temperature_available": False, "controls": {}, "errors": {}}
         if read_tmp117 is None:
-            result["errors"]["beagley_temperature"] = "TMP117 reader unavailable"
+            result["errors"]["camera_fpga_heatsink_temperature"] = "TMP117 reader unavailable"
         else:
             try:
-                result["beagley_temperature_c"] = read_tmp117()
-                result["beagley_temperature_available"] = True
+                result["camera_fpga_heatsink_temperature_c"] = read_tmp117()
+                result["camera_fpga_heatsink_temperature_available"] = True
             except Exception as e:
-                result["errors"]["beagley_temperature"] = str(e)
+                result["errors"]["camera_fpga_heatsink_temperature"] = str(e)
         if self.cam is None:
             result["errors"]["camera"] = "Camera not initialized"
             return result
