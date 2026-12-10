@@ -17,6 +17,11 @@ import numpy as np
 import cv2
 import zwoasi as asi
 
+try:
+    from beagley_temperature import read_tmp117
+except ImportError:
+    read_tmp117 = None
+
 SDK_PATH = "/opt/asi/ASI_linux_mac_SDK/lib/armv8/libASICamera2.so"
 
 LISTEN_HOST = "0.0.0.0"
@@ -471,7 +476,17 @@ class ASIBridge:
         """Read advertised controls only; never change cooling or acquisition settings."""
         result = {"sampled_at": datetime.now().astimezone().isoformat(),
                   "sensor_temperature_c": None, "fpga_temperature_c": None,
+                  "camera_fpga_heatsink_temperature_c": None,
+                  "camera_fpga_heatsink_temperature_available": False,
                   "fpga_temperature_available": False, "controls": {}, "errors": {}}
+        if read_tmp117 is None:
+            result["errors"]["camera_fpga_heatsink_temperature"] = "TMP117 reader unavailable"
+        else:
+            try:
+                result["camera_fpga_heatsink_temperature_c"] = read_tmp117()
+                result["camera_fpga_heatsink_temperature_available"] = True
+            except Exception as e:
+                result["errors"]["camera_fpga_heatsink_temperature"] = str(e)
         if self.cam is None:
             result["errors"]["camera"] = "Camera not initialized"
             return result

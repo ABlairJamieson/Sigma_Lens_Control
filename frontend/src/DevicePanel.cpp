@@ -176,8 +176,9 @@ DevicePanel::DevicePanel(QWidget* parent)
     auto number = [&d](const QString& key, const QString& unit) {
       return d.value(key).isDouble() ? QString::number(d.value(key).toDouble(), 'f', 1) + unit : QString("unavailable");
     };
-    mCameraTemperature->setText(QString("Sensor: %1 | FPGA: %2\nCooler: %3 | Target: %4 | USB: %5\nUpdated: %6")
+    mCameraTemperature->setText(QString("ASI sensor: %1 | BeagleY TMP117: %2 | FPGA: %3\nCooler: %4 | Target: %5 | USB: %6\nUpdated: %7")
       .arg(number("sensor_temperature_c", " °C"))
+      .arg(number("camera_fpga_heatsink_temperature_c", " °C"))
       .arg(d.value("fpga_temperature_available").toBool() ? "see raw control (units unverified)" : "not exposed by SDK")
       .arg(number("cooler_power_percent", " %")).arg(number("target_temperature_c", " °C"))
       .arg(d.value("usb3_host").isBool() ? (d.value("usb3_host").toBool() ? "USB 3" : "USB 2") : "unavailable")
@@ -185,6 +186,7 @@ DevicePanel::DevicePanel(QWidget* parent)
     QStringList details;
     details << "Camera: " + d.value("camera_name").toString("unavailable")
             << "SDK: " + d.value("sdk_version").toString("unavailable")
+            << "Camera FPGA heatsink TMP117: " + number("camera_fpga_heatsink_temperature_c", " °C")
             << "Dropped video frames: " + number("dropped_frames", "")
             << "Successful / failed captures since service start: " + number("capture_successes", "") + " / " + number("capture_failures", "")
             << "Cooler enabled: " + number("cooler_on", " (0=off, 1=on)")
