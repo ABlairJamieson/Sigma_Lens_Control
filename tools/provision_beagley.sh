@@ -12,6 +12,7 @@ SDK_DIR=""
 BOARD_NUMBER=""
 CAMERA_ID=""
 DRY_RUN=0
+NETWORK_ARGS=()
 
 usage() {
     cat <<'USAGE'
@@ -20,11 +21,14 @@ Usage: provision_beagley.sh --board-number N --camera-id ID [options]
 Board N produces hostname pchN and eth0 address 192.168.50.(N+1)/24.
 
 Options:
-  --board-number N    Required board number, normally 2 through 7
+  --board-number N    Required board number, normally 1 through 7
   --camera-id ID      Required Teensy ID (0..255), independent of board number
   --sdk-source PATH   SDK staging directory containing ASI_linux_mac_SDK,
                       or the ASI_linux_mac_SDK directory itself
                       (default: /home/photogrammetry/Downloads/ASI_Camera_SDK-linux)
+  --gateway IP        Optional DAQ gateway; retained on later runs without flags
+  --dns IP            Optional DNS server; repeat for multiple servers
+  --utc-epoch SECONDS  Optional current Unix timestamp from the DAQ
   --dry-run           Show actions without changing the system
   -h, --help          Show this help
 USAGE
@@ -45,6 +49,7 @@ while (($#)); do
         --board-number) [[ $# -ge 2 ]] || die "--board-number needs a value"; BOARD_NUMBER="$2"; shift 2 ;;
         --camera-id) [[ $# -ge 2 ]] || die "--camera-id needs a value"; CAMERA_ID="$2"; shift 2 ;;
         --sdk-source) [[ $# -ge 2 ]] || die "--sdk-source needs a value"; SDK_SOURCE="$2"; shift 2 ;;
+        --gateway|--dns|--utc-epoch) [[ $# -ge 2 ]] || die "$1 needs a value"; NETWORK_ARGS+=("$1" "$2"); shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument: $1" ;;
@@ -52,20 +57,23 @@ while (($#)); do
 done
 
 [[ "$BOARD_NUMBER" =~ ^[0-9]+$ ]] || die "--board-number must be numeric"
-(( BOARD_NUMBER >= 2 && BOARD_NUMBER <= 254 )) || die "board number must be between 2 and 254"
+BOARD_NUMBER=$((10#$BOARD_NUMBER))
+(( BOARD_NUMBER >= 1 && BOARD_NUMBER <= 253 )) || die "board number must be between 1 and 253"
 [[ "$CAMERA_ID" =~ ^[0-9]+$ ]] || die "--camera-id must be numeric"
+CAMERA_ID=$((10#$CAMERA_ID))
 (( CAMERA_ID >= 0 && CAMERA_ID <= 255 )) || die "camera ID must be in 0..255"
 IP_LAST=$((BOARD_NUMBER + 1))
 HOSTNAME="pch${BOARD_NUMBER}"
 ETH0_ADDRESS="192.168.50.${IP_LAST}/24"
 
-if (( EUID != 0 )); then
-    SUDO=(sudo)
-else
-    SUDO=()
-fi
+(( EUID != 0 || DRY_RUN )) || die "Run as photogrammetry, not root; the script uses sudo where needed"
+SUDO=(sudo)
+[[ "$(id -un)" == photogrammetry || "$DRY_RUN" == 1 ]] || die "Run as photogrammetry (the repository/venv owner)"
 
 if (( ! DRY_RUN )); then
+    if [[ "$SDK_SOURCE" == "$SDK_SOURCE_DEFAULT" && ! -d "$SDK_SOURCE" && -f /opt/asi/ASI_linux_mac_SDK/lib/armv8/libASICamera2.so ]]; then
+        SDK_SOURCE=/opt/asi/ASI_linux_mac_SDK
+    fi
     [[ -d "$SDK_SOURCE" ]] || die "SDK source directory not found: $SDK_SOURCE"
     if [[ -f "$SDK_SOURCE/ASI_linux_mac_SDK/lib/armv8/libASICamera2.so" ]]; then
         SDK_DIR="$SDK_SOURCE/ASI_linux_mac_SDK"
@@ -80,46 +88,34 @@ if [[ -z "$SDK_DIR" ]]; then
 fi
 
 log "Target: ${HOSTNAME}, eth0=${ETH0_ADDRESS}"
+log "Configuring hostname, static eth0, and optional internet/clock settings"
+if (( DRY_RUN )); then
+    python3 "$SCRIPT_DIR/configure_beagley_network.py" --board-number "$BOARD_NUMBER" "${NETWORK_ARGS[@]}" --dry-run
+else
+    "${SUDO[@]}" python3 "$SCRIPT_DIR/configure_beagley_network.py" --board-number "$BOARD_NUMBER" "${NETWORK_ARGS[@]}"
+fi
 log "Installing Debian packages"
 run "${SUDO[@]}" apt-get update
 run "${SUDO[@]}" apt-get install -y python3-venv python3-opencv python3-numpy python3-serial systemd udev git ca-certificates
 
 log "Staging latest published Teensy release (no upload)"
-if (( EUID == 0 )); then
-    run runuser -u photogrammetry -- python3 "$REPO_ROOT/tools/update_teensy.py" --camera-id "$CAMERA_ID" --prepare-only
-else
-    run python3 "$REPO_ROOT/tools/update_teensy.py" --camera-id "$CAMERA_ID" --prepare-only
-fi
+run python3 "$REPO_ROOT/tools/update_teensy.py" --camera-id "$CAMERA_ID" --prepare-only
 
 log "Granting the bridge account USB serial access"
 run "${SUDO[@]}" usermod -aG dialout photogrammetry
 
 log "Installing SDK under /opt/asi"
 run "${SUDO[@]}" install -d -m 0755 /opt/asi/ASI_linux_mac_SDK_V1.41
-run "${SUDO[@]}" cp -a "$SDK_DIR/." "/opt/asi/ASI_linux_mac_SDK_V1.41/"
+if [[ "$(realpath -m "$SDK_DIR")" != "$(realpath -m /opt/asi/ASI_linux_mac_SDK_V1.41)" ]]; then
+    run "${SUDO[@]}" cp -a "$SDK_DIR/." "/opt/asi/ASI_linux_mac_SDK_V1.41/"
+fi
 run "${SUDO[@]}" ln -sfn /opt/asi/ASI_linux_mac_SDK_V1.41 /opt/asi/ASI_linux_mac_SDK
+if [[ -e /etc/udev/rules.d/asi.rules && ! -e /etc/udev/rules.d/asi.rules.before-sigma-provision ]]; then
+    run "${SUDO[@]}" cp -p /etc/udev/rules.d/asi.rules /etc/udev/rules.d/asi.rules.before-sigma-provision
+fi
 run "${SUDO[@]}" install -m 0644 "$SDK_DIR/lib/asi.rules" /etc/udev/rules.d/asi.rules
 run "${SUDO[@]}" udevadm control --reload-rules
 run "${SUDO[@]}" udevadm trigger
-
-log "Configuring hostname and static eth0"
-run "${SUDO[@]}" hostnamectl set-hostname "$HOSTNAME"
-run "${SUDO[@]}" install -d -m 0755 /etc/systemd/network
-network_tmp="$(mktemp)"
-trap 'rm -f "$network_tmp"' EXIT
-cat > "$network_tmp" <<EOF
-[Match]
-Name=eth0
-Type=ether
-
-[Link]
-RequiredForOnline=yes
-
-[Network]
-Address=${ETH0_ADDRESS}
-DHCP=no
-EOF
-run "${SUDO[@]}" install -m 0644 "$network_tmp" /etc/systemd/network/10-eth0.network
 
 log "Creating virtual environment and installing Python package"
 run install -d -m 0755 "$REPO_ROOT/.venv"
@@ -127,15 +123,16 @@ run python3 -m venv --system-site-packages "$REPO_ROOT/.venv"
 run "$REPO_ROOT/.venv/bin/python" -m pip install --upgrade zwoasi
 
 log "Installing bridge services"
+for unit in asi-bridge.service teensy-bridge.service; do
+    if [[ -e "/etc/systemd/system/$unit" && ! -e "/etc/systemd/system/$unit.before-sigma-provision" ]]; then
+        run "${SUDO[@]}" cp -p "/etc/systemd/system/$unit" "/etc/systemd/system/$unit.before-sigma-provision"
+    fi
+done
 run "${SUDO[@]}" install -m 0644 "$REPO_ROOT/asi_bridge/asi-bridge.service" /etc/systemd/system/asi-bridge.service
 run "${SUDO[@]}" install -m 0644 "$REPO_ROOT/teensy_bridge/teensy-bridge.service" /etc/systemd/system/teensy-bridge.service
 run "${SUDO[@]}" systemctl daemon-reload
 run "${SUDO[@]}" systemctl enable asi-bridge.service teensy-bridge.service
 run "${SUDO[@]}" systemctl restart asi-bridge.service teensy-bridge.service
-
-log "Applying network configuration"
-run "${SUDO[@]}" networkctl reload
-run "${SUDO[@]}" networkctl reconfigure eth0
 
 if (( ! DRY_RUN )); then
     log "Validation"

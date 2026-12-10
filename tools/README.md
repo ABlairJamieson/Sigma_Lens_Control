@@ -81,3 +81,130 @@ bash tools/provision_beagley.sh --board-number 2 --camera-id 7 --dry-run
 The host number/IP and firmware camera ID need not match. Provisioning stages
 published firmware source without uploading; use the dedicated updater to build
 and explicitly flash the selected USB device.
+
+## BeagleY provisioning, including PCH1
+
+Run these commands from the repository checkout. PCH1 uses hostname `pch1` and
+`192.168.50.2/24`; board N uses `192.168.50.(N+1)/24`. Supported board numbers are
+1 through 253 (the broadcast address `.255` is never assigned). Camera ID is
+independent of that address. Run provisioning as **photogrammetry**, not root:
+it uses sudo for system configuration while keeping the venv and firmware staging
+owned by photogrammetry. It does not upload Teensy firmware or reboot the board.
+
+### 1. Share internet from the DAQ
+
+On the DAQ, identify the internet uplink with `ip route` and the camera-switch
+port with `ip -br address`. For our current DAQ, the internet uplink is `eno2np1`
+and the camera switch is `eno1np0`, already assigned `192.168.50.1/24`:
+
+```sh
+sudo bash tools/share_camera_internet.sh --lan eno1np0 --uplink eno2np1
+```
+
+The script enables IPv4 forwarding and adds idempotent, subnet/interface-scoped
+iptables NAT and forwarding rules. It never flushes existing firewall rules,
+changes interface addresses, or changes the DAQ default route. The LAN must
+already have an address on the specified subnet. `--dry-run` previews commands.
+Rules and forwarding are **runtime settings**: rerun the command after a DAQ reboot.
+The BeagleY's configured gateway is useful only while that DAQ is sharing internet.
+Use the correct interface names on another DAQ; do not copy these names blindly.
+
+### 2. Bootstrap an existing board that cannot yet reach GitHub
+
+The network helper needs only Python's standard library. If the board's old
+checkout lacks it, copy the **repository version** from the DAQ; no temporary
+custom scripts are required. For PCH1, run on the DAQ:
+
+```sh
+ssh photogrammetry@192.168.50.2 'mkdir -p ~/sigma-bootstrap'
+scp tools/configure_beagley_network.py photogrammetry@192.168.50.2:sigma-bootstrap/
+ssh -t photogrammetry@192.168.50.2 \
+  "sudo python3 /home/photogrammetry/sigma-bootstrap/configure_beagley_network.py --board-number 1 --gateway 192.168.50.1 --dns 10.51.1.21 --dns 10.51.1.20 --utc-epoch $(date +%s)"
+```
+
+Those DNS addresses are our current university DNS servers. Substitute the DNS
+servers reachable through your own uplink (shown by `resolvectl dns` on the DAQ).
+The DAQ clock must be correct: `--utc-epoch` copies its current Unix time, allowing
+TLS/GitHub access even when the isolated board's clock has drifted. Clock setting
+is optional; normal NTP can maintain it while internet is available. If installed,
+`fake-hwclock` is saved too; it is approximate persistence, not a hardware RTC.
+No TLS verification is disabled.
+
+The helper sets the hostname and matching `/etc/hosts` entry, configures static
+eth0, and stores optional gateway/DNS in
+`/etc/systemd/network/10-eth0.network.d/90-daq-internet.conf`. It supports the
+regular resolv.conf on our BeagleY image, systemd-resolved, and resolvconf-managed
+symlinks. Unknown resolver symlinks are rejected rather than overwritten. Omitting
+gateway/DNS on later runs retains previously configured settings. `usb0` is not
+modified. Applying another board number changes the eth0 address and can disconnect
+SSH; use the new address when reconnecting.
+
+### 3. Preserve local work and update the checkout
+
+On the BeagleY, inspect the checkout before updating:
+
+```sh
+cd ~/Sigma_Lens_Control
+git status --short
+git branch --show-current
+```
+
+For an existing installation with local changes, first make a backup outside the
+checkout (including untracked files), then stash tracked edits:
+
+```sh
+mkdir -p ~/sigma-backups
+tar -czf ~/sigma-backups/Sigma_Lens_Control-$(date -u +%Y%m%dT%H%M%SZ).tgz -C ~ Sigma_Lens_Control
+git stash push -m "Before BeagleY reprovisioning"
+git fetch origin
+git switch main
+git pull --ff-only origin main
+```
+
+Inspect untracked files or any failed Git command before continuing. Do not reset
+or blindly reapply old bridge edits over the updated code. For a fresh installation,
+clone the repository as photogrammetry into `~/Sigma_Lens_Control` instead.
+
+### 4. Provision and restart bridges
+
+On PCH1, from its updated checkout:
+
+```sh
+bash tools/provision_beagley.sh --board-number 1 --camera-id 1 \
+  --gateway 192.168.50.1 --dns 10.51.1.21 --dns 10.51.1.20
+```
+
+Use `--dry-run` first to inspect the plan. On an installed board the existing ASI
+SDK under `/opt/asi/ASI_linux_mac_SDK` is reused when the default staging directory
+is absent. Alternatively specify `--sdk-source PATH`. A source already resolving
+to the installed V1.41 directory is not copied onto itself. New installations
+still need the vendor SDK staged as described by `--help`.
+
+Provisioning applies network settings before apt/pip/Git downloads, installs the
+bridge dependencies, prepares the latest published firmware source for the chosen
+camera ID, enables both bridges, and restarts them. It never flashes a Teensy.
+Existing replaced network/hosts/resolver/service files have a first-original
+`.before-sigma-provision` backup next to them; retain the full checkout backup too.
+The staged firmware release record is under `build/firmware/`. If the attached
+Teensy already reports the promoted firmware version and intended ID, leave it
+alone. Otherwise follow [TEENSY_UPDATE.md](TEENSY_UPDATE.md) and explicitly select
+its USB serial for flashing.
+
+After provisioning, check on the board:
+
+```sh
+hostname
+ip route
+git status --short
+systemctl --no-pager --full status asi-bridge teensy-bridge
+journalctl -u asi-bridge -u teensy-bridge -n 30 --no-pager
+lsusb -t
+```
+
+Confirm `pch1`, address `.2`, active services, the intended Teensy ID/firmware,
+and ASI detection. Check a still capture and live view from the DAQ GUI separately.
+Provisioning does not guarantee USB3 negotiation or reset camera hardware.
+If a configuration change must be undone, review and restore the corresponding
+`.before-sigma-provision` backup, then reload/reconfigure networkd or reload/restart
+systemd services as appropriate. The scripts do not automatically roll back a
+partially completed installation.
