@@ -390,3 +390,26 @@ selection restarts focus-crop video but does not restart full-field preview. Eve
 frame reports `focus_roi` (x,y,width,height in unbinned sensor pixels) and
 `frame_region` (the displayed source's x,y,width,height plus sensor_width/height).
 These fields let the GUI map clicks correctly through resized and cropped images.
+
+
+Small focus scoring regions: `live_frame` accepts optional integer `focus_size`:
+`0` (default, legacy wide crop), `100`, or `50`. Coordinates `focus_x`/`focus_y`
+remain normalized **full-sensor** coordinates. `focus_roi` reports the exact
+scoring box in unbinned sensor pixels; `frame_region` reports the larger acquired
+context crop. Do not assume these rectangles are identical. Focus mode retains
+its aligned, unbinned context acquisition up to 1024×768, while sharpness,
+mean level and saturation for a small selection use exactly the requested square,
+without the legacy 10% inset. Size changes alone do not restart acquisition.
+Full mode can be binned; actual autofocus must use focus mode for pixel-level
+scoring. Existing callers omitting `focus_size` retain the wide-region behavior.
+
+Averaged fine focus: `focus_average` accepts integer `1` (default) or `8`.
+Eight-frame averaging requires `view_mode="focus"` and `focus_size` 50 or 100.
+The bridge averages only that uncompressed, unbinned patch in float32 before
+sharpness calculation, and reports `focus_average` in frame metadata. Source-frame
+saturation is checked before averaging. The preview shows the rounded average in
+the selected box; context pixels come from the first source frame. Averaging uses
+one bounded request budget (at most 25 seconds), discards partial sums on timeout,
+and does not reuse data across requests or focus tokens. Normal live requests
+remain single-frame unless explicitly asked to average. Frontend fine AF selects
+50×50 and 8 frames, then returns to ordinary preview after finishing.

@@ -35,7 +35,9 @@ host when testing (e.g. `lsusb -t`), rather than inferring it from image size.
 
 ## Selecting the focus region
 
-Click inside the displayed image to move a fixed 1024×768 **sensor-pixel** box.
+Click inside the displayed image to move the selected **sensor-pixel** scoring box.
+Choose **AF: 100 × 100 px** or **AF: 50 × 50 px** for a small distant target,
+or keep **AF: 1024 × 768 px** for the original wide-region behavior.
 The yellow box marks the selected region; its screen size changes with the preview
 scale, but its sensor size stays fixed. At sensor edges it is clamped and aligned
 to the SDK's 8-pixel X / 2-pixel Y grid. Smaller sensors use the largest fitting ROI.
@@ -185,15 +187,15 @@ An autofocus result remains visible if subsequent live frames time out.
 
 ## Preview zoom
 
-Roll the mouse wheel over the preview to zoom in/out at the cursor (1× to 32×).
+Roll the mouse wheel over the preview to zoom in/out at the cursor (1× to 128×).
 Middle-drag pans; **Fit** returns to the entire image. This works in the main and
 fullscreen viewer, and each PCH retains its own zoom/pan while the app is open.
 Zoom is display-only: it enlarges the received preview, without changing capture
 settings, camera acquisition, the autofocus score, or the sensor-pixel focus ROI.
-Clicking moves the fixed 1024×768 sensor-pixel ROI through the displayed zoomed
+Clicking moves the selected sensor-pixel scoring ROI through the displayed zoomed
 coordinates; its outline scales with zoom. Right-click still centres the ROI.
 
-Select **Focus detail (1:1)** to display the unbinned crop at native pixel scale.
+Select **Focus detail** to display the unbinned crop, initially at native pixel scale.
 Use fullscreen if the preview pane clips the crop. Autofocus leaves detail mode
 on so you can inspect the result. Uncheck it to return to the full-field preview.
 Zoom and focus selection are locked while autofocus is active.
@@ -241,3 +243,85 @@ last-capture paths are saved per PCH and restored on startup if the TIFF still e
 Building the frontend and its tests now also requires libtiff development files
 (`libtiff-dev` on Debian/Ubuntu); the viewer uses libtiff directly and does not
 require Qt's optional TIFF image plugin.
+
+
+### Small distant targets: exact 50×50 / 100×100 pixel autofocus
+
+The AF size selector measures **original, unbinned camera pixels**, independent of
+preview-window size or manual zoom. For a small distant feature:
+
+1. Choose **AF: 100 × 100 px** or **AF: 50 × 50 px**.
+2. Zoom into the full image and click the target. Enable **Focus detail**
+   and click again in that detail view to refine its position at pixel scale.
+3. Check the yellow box encloses the desired feature, then run autofocus. The
+   selected size and position are locked during the search and final verification.
+
+The camera still reads an aligned context crop up to 1024×768 pixels. Keeping
+this context makes placement possible without enlarging or interpolating the
+small target. The **small yellow box is the scored region**, not the entire
+context image. Its exact 50×50 or 100×100 pixels are used for exposure checks and
+uncompressed sharpness scoring; unlike the legacy wide-region metric, there is
+no hidden 10% border inset. Gradients use only this patch, so surrounding features
+cannot contribute. Boxes clamp at sensor edges without rounding their size to
+camera ROI alignment. Selections are remembered per slot during the GUI session.
+
+The full-field preview may still be binned: use focus detail to judge individual
+sensor pixels. Autofocus always acquires unbinned detail frames. Small boxes need
+adequate target texture and exposure; an empty/flat/dark/saturated patch can still
+fail the existing contrast checks. A narrower box isolates a target but does not
+create spatial detail absent from the optical image.
+
+Update **both** the frontend and the host's `asi_bridge/asi_bridge.py`, then
+restart `asi-bridge` on the host. A bridge that ignores the small-region request
+is rejected during preflight before lens motion. This feature requires no Teensy
+firmware changes. The original wide choice remains the default.
+
+
+### Magnifying live focus detail
+
+Enable **Focus detail**, then scroll up over the live image to enlarge individual
+unbinned preview pixels (up to 128×); scroll down to zoom out. Enlargement uses
+nearest-neighbor rendering, so a camera pixel becomes a visible block rather
+than being smoothed. The zoom readout shows `1:1` or e.g. `14.6× pixels`.
+A 100×100 scoring area can therefore occupy hundreds of screen pixels.
+Middle-drag pans the detail crop. **Fit** resets detail to 1:1. Fullscreen uses
+the same detail zoom, and each PCH retains its own display zoom during the session.
+Full-field/still-image zoom remains separate and now also supports up to 128×.
+
+This is local display zoom: it does not resize the AF scoring box, change its
+sensor coordinates, request a new sensor readout mode, or change the focus score.
+Wheel zoom also works while autofocus runs; target selection remains locked.
+The view cannot show sensor detail outside the context crop being delivered.
+
+### Averaged fine autofocus for stationary targets
+
+After normal autofocus, click **Fine AF (average)** to refine the current position.
+It selects the 50×50 sensor-pixel box at the current target and measures the
+starting position first, then every integer focus position within ±8 raw units.
+The usual 32-unit backlash approach is retained, so lens motion can extend beyond
+that measured range. All movement stays within the existing supported lens limits.
+
+Each measurement averages **eight consecutive uncompressed RAW8 patches in
+floating point before calculating sharpness**. It does not average JPEGs or
+merely average eight sharpness scores. Each position uses the median of three
+independent averaged measurements (24 scored raw frames), after the existing
+settling delay, token change and two discarded startup frames. Partial averages
+are discarded on timeout; they never span lens positions or requests. Clipping
+checks retain the worst saturation fraction among the eight source patches.
+The displayed 50×50 patch is averaged too; the surrounding context is not.
+
+A best search score less than 1% above the averaged starting score keeps the
+starting position. Otherwise the selected position is reapproached and measured
+again. Its final score must be at least 95% of its search score and at least 99%
+of the starting score; failed verification returns to the starting position and
+requires lens acknowledgement before reporting restoration. The percentages are
+conservative heuristics, not statistical confidence intervals. Actual improvement
+is not guaranteed by noise averaging or by a higher metric alone.
+
+The fine pass retains the three-minute total limit and supports Cancel. At long
+exposures or with repeated USB stalls it may time out and restore the start.
+It is intended for **stationary targets**, with exposure/gain/aperture unchanged
+throughout the pass. It cannot undo optical blur or subpixel motion. Its averaged
+scores should be compared with other averaged scores, not directly with the
+previous single-frame normal-AF result. Both GUI and camera bridge need this
+update; preflight rejects bridges that do not report eight-frame averaging.

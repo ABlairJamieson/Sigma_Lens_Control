@@ -19,6 +19,8 @@
 #include <QTabWidget>
 #include <QScrollArea>
 #include <QCheckBox>
+#include <QComboBox>
+#include <QSpinBox>
 
 
 static QString exposureToFriendlyString(double ms)
@@ -309,15 +311,36 @@ DevicePanel::DevicePanel(QWidget* parent)
   ui->apertureValueSlider->setMaximum(0x1800); // 6144
   ui->apertureValueSlider->setValue(0x1100);   // 4352
 
-  ui->focusValueSlider->setMinimum(0x2024);   // 8232
+  ui->focusValueSlider->setMinimum(0x2024);   // 8228
   ui->focusValueSlider->setMaximum(0x31E9);    // 12777
   ui->focusValueSlider->setValue(0x204E);      // 8270
+
+  // Lower raw focus positions are farther away: right must mean farther.
+  ui->focusValueSlider->setInvertedAppearance(true);
+  ui->focusValueSlider->setInvertedControls(true);
+  ui->focusValueSlider->setToolTip("Near ← focus → Far / infinity (lower raw value)");
+  ui->decrementFocusButton->setText("Near");
+  ui->incrementFocusButton->setText("Far");
+  ui->focusRawInput->setRange(ui->focusValueSlider->minimum(),ui->focusValueSlider->maximum());
+  ui->apertureRawInput->setRange(ui->apertureValueSlider->minimum(),ui->apertureValueSlider->maximum());
+  ui->focusRawInput->setToolTip("Raw lens position: 8228..12777 (0x2024..0x31E9). Lower values focus farther away. Choose Decimal or Hexadecimal, type a value, then Set focus.");
+  ui->apertureRawInput->setToolTip("Raw aperture: 4352..6144 (0x1100..0x1800), not an f-number. Choose Decimal or Hexadecimal, type a value, then Set aperture.");
+  connect(ui->focusRawInput,qOverload<int>(&QSpinBox::valueChanged),ui->focusValueSlider,&QSlider::setValue);
+  connect(ui->apertureRawInput,qOverload<int>(&QSpinBox::valueChanged),ui->apertureValueSlider,&QSlider::setValue);
+  connect(ui->rawNumberFormat,qOverload<int>(&QComboBox::currentIndexChanged),this,[this](int index) {
+    for (auto input : {ui->focusRawInput,ui->apertureRawInput}) {
+      input->interpretText();
+      const QSignalBlocker blocker(input);
+      input->setDisplayIntegerBase(index == 1 ? 16 : 10);
+      input->setPrefix(index == 1 ? "0x" : "");
+    }
+  });
 
   connect(ui->focusValueSlider,    &QSlider::valueChanged, this, &DevicePanel::onFocusSliderChanged);
   connect(ui->apertureValueSlider, &QSlider::valueChanged, this, &DevicePanel::onApertureSliderChanged);
 
-  connect(ui->incrementFocusButton,    &QPushButton::clicked, this, &DevicePanel::incrementFocus);
-  connect(ui->decrementFocusButton,    &QPushButton::clicked, this, &DevicePanel::decrementFocus);
+  connect(ui->incrementFocusButton,    &QPushButton::clicked, this, &DevicePanel::decrementFocus);
+  connect(ui->decrementFocusButton,    &QPushButton::clicked, this, &DevicePanel::incrementFocus);
   connect(ui->incrementApertureButton, &QPushButton::clicked, this, &DevicePanel::incrementAperture);
   connect(ui->decrementApertureButton, &QPushButton::clicked, this, &DevicePanel::decrementAperture);
 
@@ -494,6 +517,8 @@ void DevicePanel::setLensUiConnected(bool en)
   ui->btn_lensPower->setEnabled(en);
 
   // Actual lens controls are gated by backend state, not just TCP bridge connection
+  ui->focusRawInput->setEnabled(false);
+  ui->apertureRawInput->setEnabled(false);
   ui->focusValueSlider->setEnabled(false);
   ui->incrementFocusButton->setEnabled(false);
   ui->decrementFocusButton->setEnabled(false);
@@ -574,6 +599,8 @@ void DevicePanel::updateLensControlsForState()
   const bool bridgeConnected = mLens && mLens->isConnected();
   const bool lensReady = bridgeConnected && (mLensBackendState == "RegularMessaging");
 
+  ui->focusRawInput->setEnabled(lensReady);
+  ui->apertureRawInput->setEnabled(lensReady);
   ui->focusValueSlider->setEnabled(lensReady);
   ui->incrementFocusButton->setEnabled(lensReady);
   ui->decrementFocusButton->setEnabled(lensReady);
@@ -729,6 +756,7 @@ void DevicePanel::onFocusSliderChanged(int v)
 {
   Q_UNUSED(v);
   const int lensPos = ui->focusValueSlider->value();
+  { const QSignalBlocker blocker(ui->focusRawInput); ui->focusRawInput->setValue(lensPos); }
   ui->focusValueLabel->setText(QString("%1 m | 0x%2")
                                .arg(focusToString(static_cast<uint16_t>(lensPos)))
                                .arg(QString::number(lensPos, 16).toUpper()));
@@ -738,6 +766,7 @@ void DevicePanel::onApertureSliderChanged(int v)
 {
   Q_UNUSED(v);
   const int raw = ui->apertureValueSlider->value();
+  { const QSignalBlocker blocker(ui->apertureRawInput); ui->apertureRawInput->setValue(raw); }
   const float f = fNumberFromRaw(static_cast<uint16_t>(raw));
   ui->apertureValueLabel->setText(QString("f/%1 | 0x%2")
                                   .arg(QString::number(f, 'f', 2))

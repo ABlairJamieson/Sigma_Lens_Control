@@ -359,6 +359,95 @@ class CameraFeatures(unittest.TestCase):
         self.assertEqual(first["focus_score"], 0)
         self.assertGreater(second["focus_score"], 100)
 
+    def test_small_focus_regions_score_exact_unbinned_pixels_only(self):
+        for size in (50, 100):
+            with self.subTest(size=size):
+                b = bridge()
+                yy, xx = np.indices((480, 640))
+                image = ((xx//4 + yy//4) % 2 * 120 + 60).astype(np.uint8)
+                left, top = 320-size//2, 240-size//2
+                image[top:top+size, left:left+size] = 128
+                b.cam.capture_video_frame = lambda timeout: image
+                owner = MemoryConnection()
+                request = dict(view_mode="focus", focus_size=size)
+                b.live_frame(request, owner)
+                header = json.loads(bytes(owner.data).split(b"\n", 1)[0])
+                self.assertEqual(header["focus_roi"], dict(x=left, y=top, width=size, height=size))
+                self.assertEqual(header["focus_score"], 0)  # sharp surroundings excluded
+                self.assertEqual(header["mean_level"], 128)
+                self.assertEqual(header["frame_region"]["width"], 640)  # context retained
+                # A feature at the box edge must count, with no hidden 10% inset.
+                image[top, left] = 255
+                owner.data.clear()
+                b.live_frame(request, owner)
+                header = json.loads(bytes(owner.data).split(b"\n", 1)[0])
+                self.assertAlmostEqual(header["mean_level"], 128 + 127/(size*size))
+                self.assertGreater(header["focus_score"], 0)
+
+    def test_focus_averages_raw_pixels_before_sharpness_and_resets_each_request(self):
+        b = bridge(); owner = MemoryConnection(); count = []
+        yy, xx = np.indices((480, 640)); noise = ((xx%2)*2-1)*30
+        def frame(timeout):
+            sign = 1 if len(count)%2 else -1
+            count.append(1)
+            return (128 + sign*noise).astype(np.uint8)
+        b.cam.capture_video_frame = frame
+        request = dict(view_mode="focus", focus_size=50, focus_average=8)
+        b.live_frame(request,owner)
+        header=json.loads(bytes(owner.data).split(b"\n",1)[0])
+        self.assertEqual(len(count),8)
+        self.assertEqual(header['focus_average'],8)
+        self.assertEqual(header['mean_level'],128)
+        self.assertEqual(header['focus_score'],0)  # raw noise canceled before nonlinear metric
+        b.cam.capture_video_frame=lambda timeout: np.full((480,640),160,dtype=np.uint8)
+        owner.data.clear(); b.live_frame(request,owner)
+        header=json.loads(bytes(owner.data).split(b"\n",1)[0])
+        self.assertEqual(header['mean_level'],160)  # no mixing with the previous position/request
+        for invalid in (0,2,9,8.0,True,"8"):
+            self.assertFalse(b.live_frame(dict(request,focus_average=invalid),owner)['ok'])
+        self.assertFalse(b.live_frame(dict(request,view_mode='full'),owner)['ok'])
+        self.assertFalse(b.live_frame(dict(request,focus_size=0),owner)['ok'])
+
+    def test_average_preserves_clipping_and_discards_timed_out_partial_sum(self):
+        b=bridge(); owner=MemoryConnection(); count=[]
+        def clipped(timeout):
+            value=255 if not count else 100
+            count.append(1)
+            return np.full((480,640),value,dtype=np.uint8)
+        b.cam.capture_video_frame=clipped
+        request=dict(view_mode='focus',focus_size=50,focus_average=8)
+        b.live_frame(request,owner)
+        header=json.loads(bytes(owner.data).split(b"\n",1)[0])
+        self.assertAlmostEqual(header['mean_level'],119.375)
+        self.assertEqual(header['saturated_fraction'],1.0)
+        class SDKTimeout(Exception):
+            error_code=11
+        count.clear()
+        def partial(timeout):
+            count.append(1)
+            if len(count)==4: raise SDKTimeout('Timeout')
+            return np.full((480,640),50,dtype=np.uint8)
+        owner.data.clear(); b.cam.capture_video_frame=partial
+        self.assertTrue(b.live_frame(request,owner)['busy'])
+        self.assertEqual(owner.data,bytearray())
+        b.cam.capture_video_frame=lambda timeout: np.full((480,640),160,dtype=np.uint8)
+        b.live_frame(request,owner)
+        header=json.loads(bytes(owner.data).split(b"\n",1)[0])
+        self.assertEqual(header['mean_level'],160)
+
+    def test_small_focus_regions_clamp_at_edges_and_reject_bad_sizes(self):
+        b = bridge(); owner = MemoryConnection()
+        b.live_frame(dict(view_mode="focus", focus_size=50, focus_x=1, focus_y=0), owner)
+        header = json.loads(bytes(owner.data).split(b"\n", 1)[0])
+        self.assertEqual(header["focus_roi"], dict(x=590, y=0, width=50, height=50))
+        b.cam.start_video_capture = lambda: self.fail("Scoring size change restarted the SDK")
+        owner.data.clear()
+        b.live_frame(dict(view_mode="focus", focus_size=100, focus_x=1, focus_y=0), owner)
+        header = json.loads(bytes(owner.data).split(b"\n", 1)[0])
+        self.assertEqual(header["focus_roi"], dict(x=540, y=0, width=100, height=100))
+        for invalid in (49, 51, -1, 100.0, "50", True, None):
+            self.assertFalse(b.live_frame(dict(focus_size=invalid), owner)["ok"])
+
     def test_focus_roi_rejects_invalid_coordinates(self):
         b = bridge()
         for invalid in (-.01, 1.01, float("nan"), float("inf"), "0.5", None, True):

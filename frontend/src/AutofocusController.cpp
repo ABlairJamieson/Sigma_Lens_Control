@@ -7,6 +7,8 @@ AutofocusController::AutofocusController(QObject* parent) : QObject(parent) {
   connect(&mDeadline,&QTimer::timeout,this,[this] {
     if (mState == Returning || mState == ReturningBackoff) {
       mReturnSuccess=false; mReturnMessage += "; lens position could not be verified"; complete();
+    } else if (mVerifying && mFine) {
+      returnTo(mOriginal,false,"Fine autofocus verification timed out; restoring original focus");
     } else if (mVerifying) {
       mReturnSuccess=false; mReturnMessage += "; final sharpness could not be verified (frame timeout)"; complete();
     } else cancel("Autofocus timed out waiting for lens/frame");
@@ -18,7 +20,7 @@ AutofocusController::AutofocusController(QObject* parent) : QObject(parent) {
     mAcquisitionMs=0;
     mState=Sampling; mSamples.clear();
     mToken=QString::number(++mGeneration);
-    mDeadline.start(20000);
+    mDeadline.start(mFine ? 60000 : 20000);
     emit freshFrameRequested(mToken);
   });
 }
@@ -30,16 +32,21 @@ void AutofocusController::grid(int low,int high) {
   }
   mIndex=0;
 }
-void AutofocusController::start(int current,int radius) {
+void AutofocusController::start(int current,int radius,bool fine) {
   if (active()) return;
   if (current<8232 || current>12777) {
     emit finished(false,current,"Lens position outside supported range; no movement"); return;
   }
+  mFine=fine; mOriginalScore=-1;
   mOriginal=std::clamp(current,8232,12777); mLastPosition=mOriginal;
-  mLow=std::max(8232,mOriginal-std::clamp(radius,16,4545));
-  mHigh=std::min(12777,mOriginal+std::clamp(radius,16,4545));
+  mLow=std::max(8232,mOriginal-(mFine ? 8 : std::clamp(radius,16,4545)));
+  mHigh=std::min(12777,mOriginal+(mFine ? 8 : std::clamp(radius,16,4545)));
   mVerifying=false; mStage=0; mBest=mOriginal; mBestScore=-1; mWorstScore=1e300;
-  grid(mLow,mHigh); mTotal.start(180000); nextPosition();
+  if (mFine) {
+    mStage=2; mPositions={mOriginal}; mIndex=0;
+    for(int p=mLow;p<=mHigh;++p) if(p!=mOriginal) mPositions.append(p);
+  } else grid(mLow,mHigh);
+  mTotal.start(180000); nextPosition();
 }
 void AutofocusController::nextPosition() {
   if (mIndex >= mPositions.size()) {
@@ -48,8 +55,12 @@ void AutofocusController::nextPosition() {
       grid(std::max(mLow,mBest-step),std::min(mHigh,mBest+step));
       mStage=1; nextPosition(); return;
     }
-    if (mBestScore <= 1 || mBestScore < mWorstScore*1.05) {
+    if (mBestScore <= 1 || (!mFine && mBestScore < mWorstScore*1.05)) {
       cancel("Insufficient focus contrast"); return;
+    }
+    if (mFine && mBestScore < mOriginalScore*1.01) {
+      mBest=mOriginal; mBestScore=mOriginalScore;
+      emit progress("Fine autofocus: improvement below 1%; keeping original position");
     }
     returnTo(mBest,true,QString("Autofocus complete: raw %1, sharpness %2%3")
       .arg(mBest).arg(mBestScore,0,'f',1)
@@ -59,7 +70,7 @@ void AutofocusController::nextPosition() {
   mTarget=mPositions[mIndex];
   // Approach every measured position from the same direction to reduce backlash.
   mAckTarget=std::max(8232,mTarget-32); mState=Backoff; mDeadline.start(10000);
-  emit progress(QString("Autofocus %1: %2/%3, raw %4").arg(mStage ? "fine" : "coarse")
+  emit progress(QString("Autofocus %1: %2/%3, raw %4").arg(mFine ? "averaged fine" : mStage ? "fine" : "coarse")
                 .arg(mIndex+1).arg(mPositions.size()).arg(mTarget));
   mPhaseTime.start();
   emit moveRequested(mAckTarget);
@@ -90,9 +101,14 @@ void AutofocusController::frameReceived(const QJsonObject& frame) {
   if (mState!=Sampling || frame.value("focus_token").toString()!=mToken) return;
   const double score=frame.value("focus_score").toDouble(-1);
   const double level=frame.value("mean_level").toDouble(-1);
-  if (frame.value("view_mode").toString()!="focus" || !std::isfinite(score) || score<0 ||
+  if ((mFine && (frame.value("focus_average").toInt()!=8 ||
+       frame.value("focus_roi").toObject().value("width").toInt()!=50 ||
+       frame.value("focus_roi").toObject().value("height").toInt()!=50)) ||
+      frame.value("view_mode").toString()!="focus" || !std::isfinite(score) || score<0 ||
       level<5 || level>245 || frame.value("saturated_fraction").toDouble(1)>.05) {
-    if (mVerifying) {
+    if (mVerifying && mFine) {
+      returnTo(mOriginal,false,"Fine autofocus received an invalid final average; restoring original focus");
+    } else if (mVerifying) {
       mReturnSuccess=false;
       mReturnMessage += "; final sharpness could not be verified (invalid focus frame)";
       complete();
@@ -109,19 +125,27 @@ void AutofocusController::frameReceived(const QJsonObject& frame) {
                         "three frames %5 ms (bridge acquisition %6 ms)")
     .arg(mTarget).arg(mMoveMs).arg(mSettleMs).arg(mFirstFrameMs).arg(mPhaseTime.elapsed()).arg(mAcquisitionMs,0,'f',1));
   if (mVerifying) {
-    constexpr double minimumScoreRatio=0.90;
+    const double minimumScoreRatio=mFine ? 0.95 : 0.90;
     mReturnSuccess=median>=minimumScoreRatio*mBestScore;
-    mReturnMessage=QString("Autofocus %1: raw %2, final sharpness %3 vs search %4%5")
+    if (mFine && (!mReturnSuccess || median<mOriginalScore*0.99)) {
+      returnTo(mOriginal,false,"Fine autofocus final score did not verify; restoring original focus");
+      return;
+    }
+    mReturnMessage=QString("%6Autofocus %1: raw %2, final sharpness %3 vs search %4%5")
       .arg(mReturnSuccess ? "verified" : "sharpness not verified").arg(mTarget)
       .arg(median,0,'f',1).arg(mBestScore,0,'f',1)
-      .arg(mTarget==mLow || mTarget==mHigh ? " (range edge — widen search or check manually)" : "");
+      .arg(mTarget==mLow || mTarget==mHigh ? " (range edge — widen search or check manually)" : "")
+      .arg(mFine ? "Averaged fine " : "");
+    if (mFine) mReturnMessage += mTarget==mOriginal ? "; no significant improvement; kept original position" :
+      QString("; %1% above averaged starting score").arg((median/mOriginalScore-1)*100,0,'f',1);
     complete();
     return;
   }
+  if (mFine && mTarget==mOriginal) mOriginalScore=median;
   if (median>mBestScore) { mBestScore=median; mBest=mTarget; }
   mWorstScore=std::min(mWorstScore,median);
   emit progress(QString("Autofocus %1 sample: raw %2, sharpness %3; best raw %4, sharpness %5")
-    .arg(mStage ? "fine" : "coarse").arg(mTarget).arg(median,0,'f',1).arg(mBest).arg(mBestScore,0,'f',1));
+    .arg(mFine ? "averaged fine" : mStage ? "fine" : "coarse").arg(mTarget).arg(median,0,'f',1).arg(mBest).arg(mBestScore,0,'f',1));
   ++mIndex; nextPosition();
 }
 void AutofocusController::returnTo(int position,bool success,const QString& message) {

@@ -41,6 +41,38 @@ private slots:
     QCOMPARE(moves[moves.size()-2],8988); QCOMPARE(moves.last(),9020);
     for(int p:moves) QVERIFY(p>=8904 && p<=9064);
   }
+  void averagedFinePass_data() {
+    QTest::addColumn<double>("curvature"); QTest::addColumn<bool>("degradeFinal");
+    QTest::newRow("improvement") << 3.0 << false;
+    QTest::newRow("below one percent keeps original") << 0.01 << false;
+    QTest::newRow("degraded final restores original") << 3.0 << true;
+  }
+  void averagedFinePass() {
+    QFETCH(double,curvature); QFETCH(bool,degradeFinal);
+    AutofocusController af; int position=9000; QVector<int> scored; bool verifying=false;
+    connect(&af,&AutofocusController::progress,&af,[&](const QString& text) {
+      if(text.startsWith("Autofocus search finished")) verifying=true;
+    });
+    connect(&af,&AutofocusController::moveRequested,&af,[&](int p) {
+      position=p; QTimer::singleShot(0,&af,[&,p] { af.positionReceived(p); });
+    });
+    connect(&af,&AutofocusController::freshFrameRequested,&af,[&](const QString& token) {
+      if(!verifying) scored.append(position);
+      const double score=(1000-curvature*(position-9002)*(position-9002))*(verifying && degradeFinal ? .7 : 1);
+      const QJsonObject sample{{"focus_token",token},{"view_mode","focus"},{"focus_score",score},
+        {"focus_average",8},{"focus_roi",QJsonObject{{"width",50},{"height",50}}},
+        {"mean_level",100},{"saturated_fraction",0.0}};
+      for(int i=0;i<3;++i) af.frameReceived(sample);
+    });
+    QSignalSpy done(&af,&AutofocusController::finished); af.start(9000,100,true);
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(),1,15000);
+    QCOMPARE(scored.first(),9000); QCOMPARE(scored.size(),17);
+    for(int p=8992;p<=9008;++p) QVERIFY(scored.contains(p));
+    const int expected=curvature<1 || degradeFinal ? 9000 : 9002;
+    QCOMPARE(done[0][1].toInt(),expected); QCOMPARE(done[0][0].toBool(),!degradeFinal);
+    if(curvature<1) QVERIFY(done[0][2].toString().contains("kept original"));
+    if(degradeFinal) QVERIFY(done[0][2].toString().contains("original focus restored"));
+  }
   void cancelRestoresOriginalOnlyAfterAcknowledgement() {
     AutofocusController af; QSignalSpy moves(&af,&AutofocusController::moveRequested);
     QSignalSpy done(&af,&AutofocusController::finished);

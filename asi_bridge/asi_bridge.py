@@ -347,7 +347,20 @@ class ASIBridge:
         # Clamp the fixed-size box at sensor edges, then align SDK ROI offsets.
         focus_left = int(max(0, min(width-focus_w, focus_x*width-focus_w/2)))//8*8
         focus_top = int(max(0, min(height-focus_h, focus_y*height-focus_h/2)))//2*2
-        focus_roi = {"x": focus_left, "y": focus_top, "width": focus_w, "height": focus_h}
+        # Hardware keeps its aligned 1024x768 context; scoring can use an exact
+        # smaller unbinned sensor-pixel box, independent of SDK alignment.
+        focus_size = req.get("focus_size", 0)
+        if isinstance(focus_size, bool) or not isinstance(focus_size, int) or focus_size not in (0, 50, 100):
+            return _err("focus_size must be 0 (wide), 50 or 100 sensor pixels")
+        score_w, score_h = (min(width, focus_size), min(height, focus_size)) if focus_size else (focus_w, focus_h)
+        score_left = int(max(0, min(width-score_w, focus_x*width-score_w/2))) if focus_size else focus_left
+        score_top = int(max(0, min(height-score_h, focus_y*height-score_h/2))) if focus_size else focus_top
+        focus_roi = {"x": score_left, "y": score_top, "width": score_w, "height": score_h}
+        focus_average = req.get("focus_average", 1)
+        if isinstance(focus_average, bool) or not isinstance(focus_average, int) or focus_average not in (1, 8):
+            return _err("focus_average must be 1 or 8")
+        if focus_average > 1 and (mode != "focus" or not focus_size):
+            return _err("Averaging requires focus mode and a 50 or 100 pixel region")
         config = ((max_width, max_height, mode) if mode == "full" else
                   (mode, focus_left, focus_top))
         fresh_focus = bool(focus_token) and focus_token != self.live_focus_token
@@ -395,7 +408,10 @@ class ASIBridge:
         # a 3 s deadline generated avoidable USB timeout/restart cycles.
         steady_ms = 6000 if mode == "full" else 3000
         timeout_ms = 2 * exposure // 1000 + (8000 if self.live_warming else steady_ms)
+        timeout_ms = min(25000, timeout_ms + (focus_average-1)*(2*exposure//1000 + 500))
         acquisition_started = time.monotonic()
+        averaged_patch = None
+        average_saturation = 0.0
         def read_frame():
             # One overall request budget, including any discarded startup frames.
             remaining = timeout_ms - int((time.monotonic()-acquisition_started)*1000)
@@ -410,6 +426,28 @@ class ASIBridge:
                 read_frame()
                 self.live_discard_remaining -= 1
             frame = read_frame()
+            if focus_average > 1:
+                # Score only the selected unbinned patch; never average JPEGs or
+                # carry samples across requests/tokens/lens positions.
+                left, top = score_left-self.live_region["x"], score_top-self.live_region["y"]
+                def selected(image):
+                    return image[top:top+score_h, left:left+score_w]
+                frame = frame.copy()
+                first = selected(frame)
+                if first.shape != (score_h, score_w):
+                    raise RuntimeError("Averaged focus region lies outside context crop")
+                total = first.astype(np.float32)
+                average_saturation = float((first >= 250).mean())
+                for _ in range(focus_average-1):
+                    patch = selected(read_frame())
+                    if patch.shape != total.shape:
+                        raise RuntimeError("Focus frame dimensions changed during averaging")
+                    total += patch
+                    average_saturation = max(average_saturation, float((patch >= 250).mean()))
+                averaged_patch = total / focus_average
+                # Display the averaged patch in its original context; score below
+                # uses the float average, without integer quantization.
+                frame[top:top+score_h, left:left+score_w] = np.rint(averaged_patch).astype(np.uint8)
             self.live_focus_token = focus_token
         except Exception as e:
             if getattr(e, "error_code", None) != 11:
@@ -437,14 +475,18 @@ class ASIBridge:
         # Score the selected sensor region in both views, before resize/JPEG.
         # Full view may be binned; autofocus always switches to the unbinned ROI.
         region = self.live_region
-        left = max(0, int((focus_left-region["x"])*sensor_w/region["width"]))
-        top = max(0, int((focus_top-region["y"])*sensor_h/region["height"]))
-        right = min(sensor_w, int((focus_left+focus_w-region["x"])*sensor_w/region["width"]))
-        bottom = min(sensor_h, int((focus_top+focus_h-region["y"])*sensor_h/region["height"]))
+        left = max(0, int((score_left-region["x"])*sensor_w/region["width"]))
+        top = max(0, int((score_top-region["y"])*sensor_h/region["height"]))
+        right = min(sensor_w, int((score_left+score_w-region["x"])*sensor_w/region["width"]))
+        bottom = min(sensor_h, int((score_top+score_h-region["y"])*sensor_h/region["height"]))
         mw, mh = right-left, bottom-top
-        patch = frame[top+mh//10:bottom-mh//10, left+mw//10:right-mw//10]
+        # Small selections score every selected pixel, with no hidden 10% inset.
+        inset_x, inset_y = (0, 0) if focus_size else (mw//10, mh//10)
+        patch = averaged_patch if averaged_patch is not None else frame[top+inset_y:bottom-inset_y, left+inset_x:right-inset_x]
+        if patch.size == 0:
+            return _err("Focus selection is too small for this preview; use focus detail")
         mean_level = float(patch.mean())
-        saturated_fraction = float((patch >= 250).mean())
+        saturated_fraction = average_saturation if averaged_patch is not None else float((patch >= 250).mean())
         patch = cv2.GaussianBlur(patch, (3, 3), 0).astype("float32")
         gx = cv2.Sobel(patch, cv2.CV_32F, 1, 0, ksize=3)
         gy = cv2.Sobel(patch, cv2.CV_32F, 0, 1, ksize=3)
@@ -462,7 +504,7 @@ class ASIBridge:
                      w=int(frame.shape[1]), h=int(frame.shape[0]),
                      timestamp=datetime.now().astimezone().isoformat(),
                      exposure_us=self.live_actual_controls[0], gain=self.live_actual_controls[1],
-                     view_mode=mode, focus_token=focus_token, focus_score=focus_score,
+                     view_mode=mode, focus_token=focus_token, focus_score=focus_score, focus_size=focus_size, focus_average=focus_average,
                      focus_roi=focus_roi, frame_region=self.live_region,
                      mean_level=mean_level, saturated_fraction=saturated_fraction,
                      sensor_w=sensor_w, sensor_h=sensor_h,

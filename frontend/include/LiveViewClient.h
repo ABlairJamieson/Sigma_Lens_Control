@@ -15,6 +15,8 @@ public:
   void stop();
   void setSettings(int exposureUs, int gain);
   void setFocusView(bool focus);
+  void setFocusSize(int size);
+  void setFocusAverage(int count);
   void setFocusCenter(const QPointF& center);
   void setFocusToken(const QString& token);
   void setTargetSize(const QSize& size);
@@ -32,6 +34,7 @@ private:
   QByteArray mBuffer;
   qint64 mBytes = 0;
   QSize mSize = QSize(1280, 720);
+  int mFocusSize = 0, mFocusAverage = 1;
   int mExposure = 50000, mGain = 50;
   QJsonObject mHeader;
   QElapsedTimer mRequestTime, mFrameTime;

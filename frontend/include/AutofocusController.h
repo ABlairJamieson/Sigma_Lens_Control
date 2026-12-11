@@ -12,7 +12,7 @@ class AutofocusController : public QObject {
 public:
   explicit AutofocusController(QObject* parent = nullptr);
   bool active() const { return mState != Idle; }
-  void start(int currentPosition, int radius);
+  void start(int currentPosition, int radius, bool fine = false);
   void cancel(const QString& reason = "Autofocus cancelled");
   void positionReceived(int position);
   void frameReceived(const QJsonObject& frame);
@@ -27,7 +27,8 @@ private:
   QElapsedTimer mPhaseTime;
   qint64 mMoveMs=0, mSettleMs=0, mFirstFrameMs=0;
   double mAcquisitionMs=0;
-  bool mVerifying=false;
+  bool mVerifying=false, mFine=false;
+  double mOriginalScore=-1;
   QVector<int> mPositions;
   QVector<double> mSamples;
   int mOriginal=0, mLow=0, mHigh=0, mIndex=0, mTarget=0, mAckTarget=0, mStage=0, mBest=0;

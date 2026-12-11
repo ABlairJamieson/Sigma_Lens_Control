@@ -7,6 +7,7 @@
 #include <QSpinBox>
 #include <QDoubleSpinBox>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QPushButton>
 #include <QLabel>
 #include <QDialog>
@@ -27,7 +28,7 @@ class PreviewServer : public QTcpServer {
 public:
   QVector<QJsonObject> frames;
   QTcpSocket* liveSocket=nullptr;
-  bool automatic=false, focusCapable=false;
+  bool automatic=false, focusCapable=false, smallRegions=true, detailedPixels=false, averageSupport=true;
   std::function<double()> focusScore;
   int connections=0;
   PreviewServer() {
@@ -49,12 +50,16 @@ public:
   }
   QString endpoint() const { return QString("tcp:127.0.0.1:%1").arg(serverPort()); }
   void reply() {
-    QImage image(320,240,QImage::Format_Grayscale8); image.fill(127);
+    const bool detail=detailedPixels && frames.last()["view_mode"]=="focus";
+    QImage image(detail ? 1024 : 320,detail ? 768 : 240,QImage::Format_Grayscale8); image.fill(127);
+    if(detail) for(int y=0;y<image.height();++y) for(int x=0;x<image.width();++x)
+      image.scanLine(y)[x]=(x%2) ? 210 : 40;
     QByteArray jpg; QBuffer buffer(&jpg); buffer.open(QIODevice::WriteOnly); image.save(&buffer,"JPEG");
     // Legacy bridge intentionally omits focus fields.
     QJsonObject header{{"cmd","live_frame"},{"ok",true},{"pixfmt","jpeg"},{"nbytes",jpg.size()},
       {"exposure_us",frames.last()["exposure_us"]},{"gain",frames.last()["gain"]}};
     if(focusCapable) {
+      header["focus_average"]=averageSupport ? frames.last().value("focus_average").toInt(1) : 1;
       header["focus_token"]=frames.last()["focus_token"];
       header["view_mode"]=frames.last()["view_mode"];
       header["focus_score"]=focusScore ? focusScore() : 100;
@@ -66,6 +71,12 @@ public:
       auto region=frames.last()["view_mode"]=="focus" ? roi :
         QJsonObject{{"x",0},{"y",0},{"width",9576},{"height",6388}};
       region["sensor_width"]=9576; region["sensor_height"]=6388;
+      const int scoreSize=frames.last().value("focus_size").toInt();
+      if (scoreSize && smallRegions) {
+        roi=QJsonObject{{"x",int(std::clamp(cx*9576-scoreSize/2.0,0.0,double(9576-scoreSize)))},
+                       {"y",int(std::clamp(cy*6388-scoreSize/2.0,0.0,double(6388-scoreSize)))},
+                       {"width",scoreSize},{"height",scoreSize}};
+      }
       header["focus_roi"]=roi; header["frame_region"]=region;
       header["sensor_w"]=1024; header["sensor_h"]=768;
     }
@@ -88,7 +99,7 @@ private slots:
     live.start(server.endpoint(),10000,10);
     QTRY_COMPARE(server.frames.size(),1);
     QCOMPARE(server.frames[0]["exposure_us"].toInt(),10000);
-    live.setSettings(25000,70); live.setFocusView(true); live.setFocusToken("new-position"); live.setFocusCenter(QPointF(.75,.25));
+    live.setSettings(25000,70); live.setFocusAverage(8); live.setFocusSize(50); live.setFocusView(true); live.setFocusToken("new-position"); live.setFocusCenter(QPointF(.75,.25));
     server.reply(); QTRY_COMPARE(server.frames.size(),2);
     QCOMPARE(images.count(),1); QCOMPARE(metadata.count(),1);
     QCOMPARE(server.connections,1);
@@ -100,6 +111,8 @@ private slots:
     QCOMPARE(server.frames[1]["focus_token"].toString(),QString("new-position"));
     QCOMPARE(server.frames[1]["focus_x"].toDouble(),.75);
     QCOMPARE(server.frames[1]["focus_y"].toDouble(),.25);
+    QCOMPARE(server.frames[1]["focus_size"].toInt(),50);
+    QCOMPARE(server.frames[1]["focus_average"].toInt(),8);
     live.stop();
   }
   void liveTimeoutRecoveryStaysActiveAndPersistentFailureStops() {
@@ -218,6 +231,60 @@ private slots:
     QVERIFY2(status->height()<100,"Live status text expands into the image area");
     if(qEnvironmentVariableIsSet("LIVE_SCREENSHOT")) QVERIFY(win.grab().save(qEnvironmentVariable("LIVE_SCREENSHOT")));
   }
+  void detailWheelMagnifiesPixelsWithoutChangingFocusArea() {
+    PreviewServer server; server.automatic=true; server.focusCapable=true; server.detailedPixels=true;
+    MainWindow win; win.resize(1200,950); win.show();
+    DevicePanel* panel=nullptr;
+    for(auto p:win.findChildren<DevicePanel*>()) if(p->slotIndex()==1) panel=p;
+    panel->findChild<QLineEdit*>("edit_host")->setText("127.0.0.1");
+    panel->findChild<QSpinBox*>("spin_cameraPort")->setValue(server.serverPort());
+    QVERIFY(QMetaObject::invokeMethod(panel,"onCameraConnectClicked"));
+    auto size=win.findChild<QComboBox*>("autofocusRegionSize"); size->setCurrentIndex(size->findData(100));
+    win.findChild<QCheckBox*>("focusDetail")->setChecked(true);
+    win.findChild<QCheckBox*>("check_liveView")->setChecked(true);
+    auto preview=win.findChild<QLabel*>("label_mainPreview"); auto zoom=win.findChild<QLabel*>("previewZoom");
+    QTRY_COMPARE(zoom->text(),QString("1:1"));
+    QTRY_VERIFY(server.frames.size()>2);
+    const auto selected=server.frames.last();
+    auto wheel=[](QLabel* label,const QPoint& point,int delta) {
+      QWheelEvent event(QPointF(point),QPointF(label->mapToGlobal(point)),QPoint(),QPoint(0,delta),Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+      QApplication::sendEvent(label,&event);
+    };
+    wheel(preview,preview->contentsRect().center(),1440);
+    QCOMPARE(zoom->text(),QString("14.6× pixels"));
+    QTest::qWait(60);
+    QCOMPARE(server.frames.last()["focus_size"].toInt(),100);
+    QCOMPARE(server.frames.last()["focus_x"],selected["focus_x"]);
+    QCOMPARE(server.frames.last()["focus_y"],selected["focus_y"]);
+    const auto image=preview->pixmap(Qt::ReturnByValue).toImage();
+    int run=1,longest=1;
+    for(int x=1;x<image.width();++x) {
+      run=image.pixel(x,100)==image.pixel(x-1,100) ? run+1 : 1;
+      longest=std::max(longest,run);
+    }
+    QVERIFY(longest>=10 && longest<image.width()/2); // individual enlarged pixels, no smoothing
+    if(qEnvironmentVariableIsSet("DETAIL_ZOOM_SCREENSHOT"))
+      QVERIFY(win.grab().save(qEnvironmentVariable("DETAIL_ZOOM_SCREENSHOT")));
+    win.findChild<QPushButton*>("btn_fullscreen")->click();
+    auto fullscreen=win.findChild<QDialog*>("fullscreenPreview"); QVERIFY(fullscreen);
+    auto enlarged=win.findChild<QLabel*>("fullscreenPreviewImage"); QVERIFY(enlarged);
+    wheel(enlarged,enlarged->contentsRect().center(),120);
+    QCOMPARE(zoom->text(),QString("18.2× pixels"));
+    QTest::keyClick(fullscreen,Qt::Key_Escape);
+    win.findChild<QPushButton*>("previewFit")->click(); QCOMPARE(zoom->text(),QString("1:1"));
+    win.findChild<QCheckBox*>("check_liveView")->setChecked(false);
+  }
+  void smallRegionSelectionRemembersSlots() {
+    MainWindow win;
+    auto size=win.findChild<QComboBox*>("autofocusRegionSize"); QVERIFY(size);
+    auto tabs=win.findChild<QTabWidget*>("tabWidget_devices"); QVERIFY(tabs);
+    QCOMPARE(size->currentData().toInt(),0);
+    size->setCurrentIndex(size->findData(100));
+    tabs->setCurrentIndex(1); QCOMPARE(size->currentData().toInt(),0);
+    size->setCurrentIndex(size->findData(50));
+    tabs->setCurrentIndex(0); QCOMPARE(size->currentData().toInt(),100);
+    tabs->setCurrentIndex(1); QCOMPARE(size->currentData().toInt(),50);
+  }
   void previewClickSelectsSensorRegionWithoutOpeningWindows() {
     PreviewServer server; server.automatic=true; server.focusCapable=true;
     MainWindow win; win.resize(1024,700); win.show();
@@ -276,6 +343,8 @@ private slots:
     win.findChild<QCheckBox*>("check_liveView")->setChecked(true);
     QTRY_VERIFY(std::abs(server.frames.last()["focus_x"].toDouble()-.2)<.01);
     if(qEnvironmentVariableIsSet("ROI_SCREENSHOT")) {
+      auto size=win.findChild<QComboBox*>("autofocusRegionSize");
+      size->setCurrentIndex(size->findData(100));
       win.findChild<QCheckBox*>("focusDetail")->setChecked(false); QTest::qWait(60);
       QTest::mouseClick(preview,Qt::LeftButton,Qt::NoModifier,point(.75,.25)); QTest::qWait(60);
       QVERIFY(win.grab().save(qEnvironmentVariable("ROI_SCREENSHOT")));
@@ -345,7 +414,7 @@ private slots:
     QCOMPARE(zoom->text(),QString("3.1×"));
     QTest::keyClick(win.findChild<QDialog*>("fullscreenPreview"),Qt::Key_Escape);
     wheel(preview,imageRect(preview).center(),100000);
-    QCOMPARE(zoom->text(),QString("32.0×"));
+    QCOMPARE(zoom->text(),QString("128.0×"));
     wheel(preview,imageRect(preview).center(),-100000);
     QCOMPARE(zoom->text(),QString("1.0×"));
     fit->click();
@@ -353,7 +422,14 @@ private slots:
     QCOMPARE(server.frames.last()["focus_y"],selected["focus_y"]);
     win.findChild<QCheckBox*>("check_liveView")->setChecked(false);
   }
+  void fullAutofocusWorkflowWithSimulatedLensAndCamera_data() {
+    QTest::addColumn<int>("focusSize");
+    QTest::newRow("wide") << 0;
+    QTest::newRow("100 sensor pixels") << 100;
+    QTest::newRow("50 sensor pixels") << 50;
+  }
   void fullAutofocusWorkflowWithSimulatedLensAndCamera() {
+    QFETCH(int,focusSize);
     PreviewServer server; server.automatic=true; server.focusCapable=true;
     int position=9000;
     server.focusScore=[&] { return std::max(10.0,1000.0-(position-9020)*(position-9020)*.1); };
@@ -387,24 +463,38 @@ private slots:
     QTest::mouseClick(preview,Qt::LeftButton,Qt::NoModifier,roiPoint);
     QTRY_VERIFY(std::abs(server.frames.last()["focus_x"].toDouble()-.75)<.01);
     win.findChild<QSpinBox*>("autofocusRadius")->setValue(64);
+    auto sizeChoice=win.findChild<QComboBox*>("autofocusRegionSize");
+    sizeChoice->setCurrentIndex(sizeChoice->findData(focusSize));
     auto start=win.findChild<QPushButton*>("autofocusStart"); start->click();
-    QVERIFY(!start->isEnabled());
+    QVERIFY(!start->isEnabled()); QVERIFY(!sizeChoice->isEnabled());
     QTest::mouseClick(preview,Qt::RightButton,Qt::NoModifier,roiPoint); // locked during AF
     QTRY_VERIFY_WITH_TIMEOUT(win.findChild<QLabel*>("liveStatus")->text().contains("Autofocus verified"),15000);
-    QCOMPARE(position,9020); QVERIFY(start->isEnabled());
+    QCOMPARE(position,9020); QVERIFY(start->isEnabled()); QVERIFY(sizeChoice->isEnabled());
+    QCOMPARE(server.frames.last()["focus_size"].toInt(),focusSize);
     QVERIFY(std::abs(server.frames.last()["focus_x"].toDouble()-.75)<.01);
     QVERIFY(!panel->cameraBusy());
     QVERIFY(win.findChild<QCheckBox*>("focusDetail")->isChecked());
+    if(focusSize==50) {
+      auto fine=win.findChild<QPushButton*>("autofocusFineStart"); QVERIFY(fine->isEnabled()); fine->click();
+      QVERIFY(!fine->isEnabled());
+      QTRY_VERIFY_WITH_TIMEOUT(win.findChild<QLabel*>("liveStatus")->text().contains("Averaged fine Autofocus verified"),15000);
+      QCOMPARE(position,9020); QVERIFY(fine->isEnabled());
+      QVERIFY(win.findChild<QLabel*>("liveStatus")->text().contains("kept original"));
+      QCOMPARE(server.frames.last()["focus_size"].toInt(),50);
+    }
     win.findChild<QCheckBox*>("check_liveView")->setChecked(false);
   }
   void rejectedFocusPreflight_data() {
     QTest::addColumn<bool>("capable"); QTest::addColumn<double>("score"); QTest::addColumn<QString>("message");
-    QTest::newRow("old bridge") << false << 100.0 << QString("does not support autofocus");
-    QTest::newRow("flat scene") << true << 0.0 << QString("not enough detail");
+    QTest::addColumn<int>("focusSize"); QTest::addColumn<bool>("fine");
+    QTest::newRow("old bridge") << false << 100.0 << QString("does not support autofocus") << 0 << false;
+    QTest::newRow("flat scene") << true << 0.0 << QString("not enough detail") << 0 << false;
+    QTest::newRow("old bridge ignores small selection") << true << 100.0 << QString("does not support autofocus") << 50 << false;
+    QTest::newRow("old bridge ignores averaging") << true << 100.0 << QString("does not support averaged fine autofocus") << 50 << true;
   }
   void rejectedFocusPreflight() {
-    QFETCH(bool,capable); QFETCH(double,score); QFETCH(QString,message);
-    PreviewServer server; server.automatic=true; server.focusCapable=capable;
+    QFETCH(bool,capable); QFETCH(double,score); QFETCH(QString,message); QFETCH(int,focusSize); QFETCH(bool,fine);
+    PreviewServer server; server.automatic=true; server.focusCapable=capable; server.smallRegions=fine; server.averageSupport=!fine;
     server.focusScore=[score] { return score; };
     QTcpServer lensServer; QVERIFY(lensServer.listen(QHostAddress::LocalHost));
     QByteArray lensCommands;
@@ -422,7 +512,9 @@ private slots:
     QVERIFY(lens->connectToEndpoint(QString("tcp:127.0.0.1:%1").arg(lensServer.serverPort())));
     lens->telemetryUpdated({{"ID","7"},{"S","RegularMessaging"},{"F","9000"}});
     QVERIFY(panel->focusReady());
-    auto start=win.findChild<QPushButton*>("autofocusStart"); QVERIFY(start->isEnabled()); start->click();
+    auto sizeChoice=win.findChild<QComboBox*>("autofocusRegionSize");
+    sizeChoice->setCurrentIndex(sizeChoice->findData(focusSize));
+    auto start=win.findChild<QPushButton*>(fine ? "autofocusFineStart" : "autofocusStart"); QVERIFY(start->isEnabled()); start->click();
     QTRY_VERIFY(win.findChild<QLabel*>("liveStatus")->text().contains(message));
     QVERIFY(!lensCommands.contains("SF "));
     QVERIFY(start->isEnabled());

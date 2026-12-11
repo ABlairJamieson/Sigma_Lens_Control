@@ -28,6 +28,7 @@
 #include <QPushButton>
 #include <QDialog>
 #include <QLabel>
+#include <QComboBox>
 #include <QScreen>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
@@ -41,8 +42,13 @@
 #include <algorithm>
 #include <QUuid>
 
-// Match the SDK's fixed unbinned ROI size, edge clamp and offset alignment.
-static QRect focusRectangle(const QPointF& centre, const QSize& sensor) {
+// Small scoring boxes use exact sensor pixels; the wide box matches SDK alignment.
+static QRect focusRectangle(const QPointF& centre, const QSize& sensor, int size=0) {
+  if (size) {
+    const int width=std::min(sensor.width(),size), height=std::min(sensor.height(),size);
+    return QRect(int(std::clamp(centre.x()*sensor.width()-width/2.0,0.0,double(sensor.width()-width))),
+                 int(std::clamp(centre.y()*sensor.height()-height/2.0,0.0,double(sensor.height()-height))),width,height);
+  }
   const int width=std::min(sensor.width(),1024)/8*8, height=std::min(sensor.height(),768)/2*2;
   const int x=int(std::clamp(centre.x()*sensor.width()-width/2.0,0.0,double(sensor.width()-width)))/8*8;
   const int y=int(std::clamp(centre.y()*sensor.height()-height/2.0,0.0,double(sensor.height()-height)))/2*2;
@@ -102,7 +108,7 @@ MainWindow::MainWindow(QWidget *parent)
   {
     ui->label_mainPreview->installEventFilter(this);
     ui->label_mainPreview->setCursor(Qt::CrossCursor);
-    ui->label_mainPreview->setToolTip("Scroll to zoom at the cursor; middle-drag to pan. Click to place the fixed 1024 × 768 sensor-pixel focus ROI. Right-click to centre the ROI. Fit resets zoom; Fullscreen enlarges the viewer.");
+    ui->label_mainPreview->setToolTip("Scroll to zoom at the cursor; middle-drag to pan. Click to place the selected sensor-pixel focus ROI. Right-click to centre the ROI. Fit resets zoom; Fullscreen enlarges the viewer.");
     ui->label_mainPreview->setScaledContents(false);
     ui->label_mainPreview->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Ignored);
   }
@@ -131,7 +137,7 @@ MainWindow::MainWindow(QWidget *parent)
   mFullscreenButton = new QPushButton("Fullscreen", this); mFullscreenButton->setObjectName("btn_fullscreen");
   mZoomLabel = new QLabel("1.0×",this); mZoomLabel->setObjectName("previewZoom");
   mFitPreviewButton = new QPushButton("Fit",this); mFitPreviewButton->setObjectName("previewFit");
-  mFitPreviewButton->setToolTip("Show the entire preview without moving the focus ROI");
+  mFitPreviewButton->setToolTip("Reset display zoom without moving the focus ROI; focus detail returns to 1:1");
   connect(mFitPreviewButton,&QPushButton::clicked,this,&MainWindow::fitPreview);
   liveControls->addWidget(mLiveToggle); liveControls->addStretch();
   liveControls->addWidget(mZoomLabel); liveControls->addWidget(mFitPreviewButton);
@@ -150,18 +156,27 @@ MainWindow::MainWindow(QWidget *parent)
   ui->verticalLayout_previewBox->insertLayout(1, settingsRow);
   auto focusRow = new QHBoxLayout;
   // Autofocus requests its own sensor crop internally; manual zoom is independent.
-  mFocusView = new QCheckBox("Focus detail (1:1)",this); mFocusView->setObjectName("focusDetail");
-  mFocusView->setToolTip("Show the selected unbinned crop at one sensor pixel per screen pixel. Use fullscreen to see more of the crop. Select its location by clicking the full image; right-click to centre.");
+  mFocusView = new QCheckBox("Focus detail",this); mFocusView->setObjectName("focusDetail");
+  mFocusView->setToolTip("Show the selected unbinned crop. Scroll to magnify individual sensor pixels (up to 128×), middle-drag to pan, and Fit to return to 1:1. Fullscreen supports the same zoom. Select its location by clicking the full image; right-click to centre.");
   mFocusRadius = new QSpinBox(this); mFocusRadius->setRange(16,4545); mFocusRadius->setValue(256);
   mFocusRadius->setObjectName("autofocusRadius"); mFocusRadius->setMaximumWidth(110);
   mFocusRadius->setPrefix("± "); mFocusRadius->setSuffix(" raw");
-  mFocusRadius->setToolTip("Autofocus search radius around current position; start near focus. Uses central scene texture.");
+  mFocusRadius->setToolTip("Autofocus search radius around current position; start near focus. Scores only the selected focus region.");
+  mFocusSize = new QComboBox(this); mFocusSize->setObjectName("autofocusRegionSize");
+  mFocusSize->addItem("AF: 1024 × 768 px",0);
+  mFocusSize->addItem("AF: 100 × 100 px",100);
+  mFocusSize->addItem("AF: 50 × 50 px",50);
+  mFocusSize->setToolTip("Focus scoring area in original sensor pixels, independent of display zoom. Click the image to place it; use Focus detail (1:1) to select a small distant feature precisely.");
   mAutofocusButton = new QPushButton("Autofocus",this); mAutofocusButton->setObjectName("autofocusStart");
+  mFineAutofocusButton = new QPushButton("Fine AF (average)",this);
+  mFineAutofocusButton->setObjectName("autofocusFineStart");
+  mFineAutofocusButton->setToolTip("Refine the current position: ±8 raw units in single-unit steps, using 8-frame averages of the selected 50×50 sensor pixels. Run normal autofocus first. For stationary targets.");
   mCancelFocus = new QPushButton("Cancel",this); mCancelFocus->setEnabled(false);
   mCancelFocus->setObjectName("autofocusCancel");
   focusRow->addWidget(mFocusView);
+  focusRow->addWidget(mFocusSize);
   focusRow->addWidget(mFocusRadius);
-  focusRow->addWidget(mAutofocusButton); focusRow->addWidget(mCancelFocus);
+  focusRow->addWidget(mAutofocusButton); focusRow->addWidget(mFineAutofocusButton); focusRow->addWidget(mCancelFocus);
   ui->verticalLayout_previewBox->insertLayout(2,focusRow);
   mLiveStatus = new QLabel("Live view idle — exposure limited to 2 s",this);
   mLiveStatus->setObjectName("liveStatus"); mLiveStatus->setWordWrap(true);
@@ -173,7 +188,13 @@ MainWindow::MainWindow(QWidget *parent)
   connect(mLiveExposure,qOverload<double>(&QDoubleSpinBox::valueChanged),this,[this] { updateLiveSettings(); });
   connect(mLiveGain,qOverload<int>(&QSpinBox::valueChanged),this,[this] { updateLiveSettings(); });
   connect(mFocusView,&QCheckBox::toggled,mLive,&LiveViewClient::setFocusView);
-  connect(mAutofocusButton,&QPushButton::clicked,this,&MainWindow::beginAutofocus);
+  connect(mFocusSize,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] {
+    mFocusSizes[mPreviewSlot-1]=mFocusSize->currentData().toInt();
+    mLive->setFocusSize(mFocusSizes[mPreviewSlot-1]);
+    mFocusResult.clear(); renderPreview();
+  });
+  connect(mAutofocusButton,&QPushButton::clicked,this,[this] { mFineFocus=false; beginAutofocus(); });
+  connect(mFineAutofocusButton,&QPushButton::clicked,this,&MainWindow::beginFineAutofocus);
   mFocusPrepareDeadline.setSingleShot(true);
   connect(&mFocusPrepareDeadline,&QTimer::timeout,this,[this] {
     finishAutofocus("No fresh focus-capable frame; update the host camera bridge or check the camera connection");
@@ -214,8 +235,14 @@ MainWindow::MainWindow(QWidget *parent)
         finishAutofocus("Host bridge does not support autofocus; update it first"); return;
       }
       if (metadata.value("focus_token").toString()!=mFocusPrepareToken) return;
-      if (metadata.value("view_mode").toString()!="focus" ||
-          pixels != focusRectangle(mFocusCenters[mPreviewSlot-1],QSize(w,h))) {
+      const auto score=metadata.value("focus_roi").toObject();
+      const QRect scored(score.value("x").toInt(),score.value("y").toInt(),
+                         score.value("width").toInt(),score.value("height").toInt());
+      if (mFineFocus && metadata.value("focus_average").toInt()!=8) {
+        finishAutofocus("Host bridge does not support averaged fine autofocus; update it first"); return;
+      }
+      if (metadata.value("view_mode").toString()!="focus" || !pixels.contains(scored) ||
+          scored != focusRectangle(mFocusCenters[mPreviewSlot-1],QSize(w,h),mFocusSizes[mPreviewSlot-1])) {
         finishAutofocus("Host bridge does not support autofocus; update it first"); return;
       }
       if (metadata.value("focus_score").toDouble()<=1 || metadata.value("mean_level").toDouble(-1)<5 ||
@@ -225,7 +252,7 @@ MainWindow::MainWindow(QWidget *parent)
       mFocusPreparing=false; mFocusPrepareDeadline.stop();
       auto panel=panelBySlot1(mFocusSlot);
       if (!panel || !panel->focusReady()) { finishAutofocus("Lens status is not fresh; request lens status and retry"); return; }
-      mAutofocus->start(panel->actualFocus(),mFocusRadius->value()); return;
+      mAutofocus->start(panel->actualFocus(),mFocusRadius->value(),mFineFocus); return;
     }
     if (mAutofocus->active()) { mAutofocus->frameReceived(metadata); return; }
     mLiveStatus->setToolTip(QString("SDK frame read (including wait): %1 ms\nImage processing/JPEG: %2 ms\nRequest round trip: %3 ms\nJPEG payload: %4 bytes")
@@ -380,6 +407,17 @@ void MainWindow::updateLiveSettings() {
   mLiveGain->setEnabled(!follow && !mAutofocus->active() && !mFocusPreparing);
   mLive->setSettings(qRound(mLiveExposure->value()*1000),mLiveGain->value());
   mLive->setFocusCenter(mFocusCenters[mPreviewSlot-1]);
+  { QSignalBlocker blocker(mFocusSize); mFocusSize->setCurrentIndex(mFocusSize->findData(mFocusSizes[mPreviewSlot-1])); }
+  mLive->setFocusSize(mFocusSizes[mPreviewSlot-1]);
+}
+void MainWindow::beginFineAutofocus() {
+  const auto panel=panelBySlot1(mPreviewSlot);
+  if (!panel || !panel->focusReady() || !panel->cameraConnected() || panel->cameraBusy()) {
+    mLiveStatus->setText("Fine autofocus needs a ready lens and connected camera."); return;
+  }
+  mFocusSize->setCurrentIndex(mFocusSize->findData(50));
+  mFineFocus=true;
+  beginAutofocus();
 }
 void MainWindow::beginAutofocus() {
   auto panel=panelBySlot1(mPreviewSlot);
@@ -387,22 +425,24 @@ void MainWindow::beginAutofocus() {
     mLiveStatus->setText("Autofocus needs a ready lens and connected camera; request fresh lens status first."); return;
   }
   mFocusResult.clear();
-  onPanelStatusMessage(mPreviewSlot,QString("Autofocus requested: starting raw %1, search ±%2; checking fresh ROI frames")
-    .arg(panel->actualFocus()).arg(mFocusRadius->value()));
+  onPanelStatusMessage(mPreviewSlot,QString("Autofocus requested: starting raw %1, search ±%2; scoring %3; checking fresh ROI frames")
+    .arg(panel->actualFocus()).arg(mFineFocus ? 8 : mFocusRadius->value()).arg(mFocusSize->currentText()));
   mFocusSlot=mPreviewSlot;
+  mLive->setFocusAverage(mFineFocus ? 8 : 1);
   mFocusView->setChecked(true);
   if (!mLiveToggle->isChecked()) mLiveToggle->setChecked(true);
   panel->setAutofocusActive(true);
   ui->group_global->setEnabled(false);
   ui->tabWidget_devices->tabBar()->setEnabled(false);
-  mAutofocusButton->setEnabled(false); mCancelFocus->setEnabled(true);
-  mFocusView->setEnabled(false); mFocusRadius->setEnabled(false);
+  mAutofocusButton->setEnabled(false); mFineAutofocusButton->setEnabled(false); mCancelFocus->setEnabled(true);
+  mFocusView->setEnabled(false); mFocusRadius->setEnabled(false); mFocusSize->setEnabled(false);
   mLiveToggle->setEnabled(false); mFollowCapture->setEnabled(false);
   mLiveExposure->setEnabled(false); mLiveGain->setEnabled(false);
   mFocusPreparing=true;
   mFocusPrepareToken="preflight-"+QUuid::createUuid().toString(QUuid::WithoutBraces);
   mLive->setFocusToken(mFocusPrepareToken); mFocusPrepareDeadline.start(30000);
-  mLiveStatus->setText("Autofocus: checking fresh focus-detail frames before lens movement");
+  mLiveStatus->setText(mFineFocus ? "Fine autofocus: checking 8-frame averaged 50×50 region before lens movement" :
+    "Autofocus: checking fresh focus-detail frames before lens movement");
   updateCaptureAllEnabled();
 }
 void MainWindow::finishAutofocus(const QString& message) {
@@ -410,8 +450,8 @@ void MainWindow::finishAutofocus(const QString& message) {
   ui->group_global->setEnabled(true);
   if (auto panel=panelBySlot1(mFocusSlot)) panel->setAutofocusActive(false);
   ui->tabWidget_devices->tabBar()->setEnabled(true);
-  mLive->setFocusToken(QString());
-  mCancelFocus->setEnabled(false); mFocusView->setEnabled(true); mFocusRadius->setEnabled(true);
+  mLive->setFocusToken(QString()); mLive->setFocusAverage(1);
+  mCancelFocus->setEnabled(false); mFocusView->setEnabled(true); mFocusRadius->setEnabled(true); mFocusSize->setEnabled(true);
   mFollowCapture->setEnabled(true);
   mFocusResult=message;
   mLiveStatus->setText(message); onPanelStatusMessage(mFocusSlot,message);
@@ -431,16 +471,18 @@ void MainWindow::updatePreviewControls() {
   auto panel = panelBySlot1(mPreviewSlot);
   const bool connected = panel && panel->cameraConnected();
   mLiveToggle->setEnabled(connected && !mAutofocus->active() && !mFocusPreparing);
+  mFineAutofocusButton->setEnabled(connected && !mAutofocus->active() && !mFocusPreparing && !panel->cameraBusy());
   mAutofocusButton->setEnabled(connected && !mAutofocus->active() && !mFocusPreparing && !panel->cameraBusy());
   if (!connected && mAutofocus->active()) mAutofocus->cancel("Camera disconnected");
   if (!connected) mLiveToggle->setChecked(false);
 }
 void MainWindow::renderPreview() {
   const auto& image = displayedImage();
-  if (mZoomLabel) mZoomLabel->setText((mAutofocus->active() || mFocusPreparing) ? QString("AF detail") :
-    mFrameIsDetail[mPreviewSlot-1] ? QString("1:1") :
+  const double detailZoom=1.0/mDetailZoomRegions[mPreviewSlot-1].width();
+  if (mZoomLabel) mZoomLabel->setText(mFrameIsDetail[mPreviewSlot-1] ?
+    (detailZoom <= 1.001 ? QString("1:1") : QString("%1× pixels").arg(detailZoom,0,'f',1)) :
     QString("%1×").arg(1.0/mZoomRegions[mPreviewSlot-1].width(),0,'f',1));
-  if (mFitPreviewButton) mFitPreviewButton->setEnabled(!mAutofocus->active() && !mFocusPreparing && !mFrameIsDetail[mPreviewSlot-1] && !image.isNull());
+  if (mFitPreviewButton) mFitPreviewButton->setEnabled(!mAutofocus->active() && !mFocusPreparing && !image.isNull());
   ui->group_preview->setTitle(QString("Preview — PCH%1").arg(mPreviewSlot));
   if (image.isNull()) {
     ui->label_mainPreview->setPixmap(QPixmap());
@@ -584,7 +626,8 @@ void MainWindow::onPanelStatusMessage(int slot1, const QString& msg)
 QRect MainWindow::previewCrop() const {
   const auto& image=displayedImage();
   if (image.isNull()) return QRect();
-  const auto view=(mAutofocus->active() || mFocusPreparing || mFrameIsDetail[mPreviewSlot-1]) ? QRectF(0,0,1,1) : mZoomRegions[mPreviewSlot-1];
+  const auto view=mFrameIsDetail[mPreviewSlot-1] ? mDetailZoomRegions[mPreviewSlot-1] :
+    (mAutofocus->active() || mFocusPreparing) ? QRectF(0,0,1,1) : mZoomRegions[mPreviewSlot-1];
   const int width=std::clamp(qRound(view.width()*image.width()),1,image.width());
   const int height=std::clamp(qRound(view.height()*image.height()),1,image.height());
   return QRect(std::clamp(qRound(view.x()*image.width()),0,image.width()-width),
@@ -592,7 +635,7 @@ QRect MainWindow::previewCrop() const {
 }
 QRect MainWindow::previewImageRect(QLabel* label) const {
   const QSize pixels=previewCrop().size();
-  const QSize shown=mFrameIsDetail[mPreviewSlot-1] ? pixels/label->devicePixelRatioF() :
+  const QSize shown=mFrameIsDetail[mPreviewSlot-1] ? displayedImage().size()/label->devicePixelRatioF() :
     pixels.scaled(label->contentsRect().size(),Qt::KeepAspectRatio);
   const auto content=label->contentsRect();
   return QRect(QPoint(content.x()+(content.width()-shown.width())/2,
@@ -611,17 +654,18 @@ void MainWindow::fitPreview() {
   if (mAutofocus->active() || mFocusPreparing) return;
   mPreviewPanning=false;
   if(mPanLabel) mPanLabel->setCursor(Qt::CrossCursor);
-  mZoomRegions[mPreviewSlot-1]=QRectF(0,0,1,1); renderPreview();
+  auto& view=mFrameIsDetail[mPreviewSlot-1] ? mDetailZoomRegions[mPreviewSlot-1] : mZoomRegions[mPreviewSlot-1];
+  view=QRectF(0,0,1,1); renderPreview();
 }
 void MainWindow::zoomPreview(QLabel* label,const QPoint& position,double steps) {
-  if (mAutofocus->active() || mFocusPreparing || mFrameIsDetail[mPreviewSlot-1] ||
-      displayedImage().isNull()) return;
+  const bool detail=mFrameIsDetail[mPreviewSlot-1];
+  if ((!detail && (mAutofocus->active() || mFocusPreparing)) || displayedImage().isNull()) return;
   const auto shown=previewImageRect(label);
   if(shown.isEmpty() || !shown.contains(position)) return;
   mPreviewPanning=false;
   label->setCursor(Qt::CrossCursor);
-  auto& view=mZoomRegions[mPreviewSlot-1];
-  const double zoom=std::clamp(std::pow(1.25,steps)/view.width(),1.0,32.0);
+  auto& view=detail ? mDetailZoomRegions[mPreviewSlot-1] : mZoomRegions[mPreviewSlot-1];
+  const double zoom=std::clamp(std::pow(1.25,steps)/view.width(),1.0,128.0);
   const QPointF relative(double(position.x()-shown.x())/shown.width(),double(position.y()-shown.y())/shown.height());
   const QPointF anchor(view.x()+relative.x()*view.width(),view.y()+relative.y()*view.height());
   const double extent=1.0/zoom;
@@ -635,17 +679,16 @@ QPixmap MainWindow::focusPreview(const QImage& image, QLabel* label) const {
   const int slot=mPreviewSlot-1;
   QPixmap pixmap;
   if (mFrameIsDetail[slot]) {
-    pixmap=QPixmap::fromImage(image.copy(previewCrop()));
-    pixmap.setDevicePixelRatio(label->devicePixelRatioF());
-    return pixmap;
-  }
+    // Nearest-neighbor enlargement keeps individual acquired pixels visible.
+    pixmap=QPixmap::fromImage(image.copy(previewCrop()).scaled(image.size(),Qt::IgnoreAspectRatio,Qt::FastTransformation));
+  } else
   pixmap=QPixmap::fromImage(image.copy(previewCrop()).scaled(label->contentsRect().size(),Qt::KeepAspectRatio,Qt::SmoothTransformation));
   if (pixmap.isNull() || !mFrameCoordinatesValid[slot]) return pixmap;
   const auto frame=visibleSensorRegion();
   QPainter painter(&pixmap); painter.setPen(QPen(QColor("#ffdd00"),2));
   QPointF centre=mFocusCenters[slot];
   if (!mSensorSizes[slot].isEmpty()) {
-    const auto sensor=mSensorSizes[slot]; const auto roi=focusRectangle(centre,sensor);
+    const auto sensor=mSensorSizes[slot]; const auto roi=focusRectangle(centre,sensor,mFocusSizes[slot]);
     const QRectF sensorBox(double(roi.x())/sensor.width(),double(roi.y())/sensor.height(),
                            double(roi.width())/sensor.width(),double(roi.height())/sensor.height());
     QRectF box((sensorBox.x()-frame.x())/frame.width()*pixmap.width(),
@@ -658,6 +701,8 @@ QPixmap MainWindow::focusPreview(const QImage& image, QLabel* label) const {
                       (centre.y()-frame.y())/frame.height()*pixmap.height());
   painter.drawLine(cross-QPointF(7,0),cross+QPointF(7,0));
   painter.drawLine(cross-QPointF(0,7),cross+QPointF(0,7));
+  painter.end();
+  if (mFrameIsDetail[slot]) pixmap.setDevicePixelRatio(label->devicePixelRatioF());
   return pixmap;
 }
 void MainWindow::selectFocusRegion(QLabel* label, const QPoint& position, bool centre) {
@@ -675,7 +720,7 @@ void MainWindow::selectFocusRegion(QLabel* label, const QPoint& position, bool c
   mLive->setFocusCenter(mFocusCenters[slot]); mFocusResult.clear(); renderPreview();
   onPanelStatusMessage(mPreviewSlot,QString("Focus ROI selected at %1%, %2% of sensor%3")
     .arg(mFocusCenters[slot].x()*100,0,'f',1).arg(mFocusCenters[slot].y()*100,0,'f',1)
-    .arg(mSensorSizes[slot].isEmpty() ? " — start live view to show the fixed-size box" : " (1024 × 768, clamped at edges)"));
+    .arg(mSensorSizes[slot].isEmpty() ? " — start live view to show the box" : (mFocusSizes[slot] ? QString(" (%1 × %1 sensor pixels)").arg(mFocusSizes[slot]) : QString(" (1024 × 768, clamped at edges)"))));
 }
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
@@ -691,17 +736,17 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
   if (preview && event->type()==QEvent::MouseButtonPress) {
     auto mouse=static_cast<QMouseEvent*>(event); auto label=static_cast<QLabel*>(obj);
     if(mouse->button()==Qt::MiddleButton && !mAutofocus->active() && !mFocusPreparing &&
-       !mFrameIsDetail[mPreviewSlot-1] && !displayedImage().isNull() && previewImageRect(label).contains(mouse->pos())) {
+       !displayedImage().isNull() && previewImageRect(label).contains(mouse->pos())) {
       mPreviewPanning=true; mPanLabel=label; mPanSlot=mPreviewSlot;
-      mPanStart=mouse->pos(); mPanRegion=mZoomRegions[mPreviewSlot-1];
+      mPanStart=mouse->pos(); mPanRegion=mFrameIsDetail[mPreviewSlot-1] ? mDetailZoomRegions[mPreviewSlot-1] : mZoomRegions[mPreviewSlot-1];
       mPanDisplaySize=previewImageRect(label).size(); label->setCursor(Qt::ClosedHandCursor); return true;
     }
   }
   if (preview && event->type()==QEvent::MouseMove && mPreviewPanning && obj==mPanLabel && mPanSlot==mPreviewSlot) {
     auto mouse=static_cast<QMouseEvent*>(event);
-    if(!mAutofocus->active() && !mFocusPreparing && !mFrameIsDetail[mPreviewSlot-1]) {
+    if(!mAutofocus->active() && !mFocusPreparing) {
       const QPoint delta=mouse->pos()-mPanStart;
-      auto& view=mZoomRegions[mPreviewSlot-1];
+      auto& view=mFrameIsDetail[mPreviewSlot-1] ? mDetailZoomRegions[mPreviewSlot-1] : mZoomRegions[mPreviewSlot-1];
       view=QRectF(std::clamp(mPanRegion.x()-double(delta.x())/mPanDisplaySize.width()*mPanRegion.width(),0.0,1.0-mPanRegion.width()),
                   std::clamp(mPanRegion.y()-double(delta.y())/mPanDisplaySize.height()*mPanRegion.height(),0.0,1.0-mPanRegion.height()),
                   mPanRegion.width(),mPanRegion.height()); renderPreview();

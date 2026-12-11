@@ -367,9 +367,19 @@ small unbinned crop at the selected focus ROI; the new Autofocus button performs
 contrast search using fresh frames and actual lens-position feedback.
 See [live view, autofocus and hardware-test notes](frontend/LIVE_VIEW.md).
 Capturing through the GUI pauses and then resumes live view automatically.
-Click an image to place the fixed 1024×768-sensor-pixel focus ROI; right-click to
-centre it. Image clicks no longer open an external viewer or fullscreen. The
+Choose the autofocus scoring size (1024×768, 100×100, or 50×50 sensor pixels),
+then click an image to place the focus ROI; right-click to centre it. Image clicks no longer open an external viewer or fullscreen. The
 Fullscreen button still enlarges the preview and also supports ROI selection.
+
+Focus and aperture also accept direct **raw numeric entry**. Select **Decimal**
+or **Hexadecimal (0x)** under Lens controls, type the desired raw value, then
+click **Set focus** or **Set aperture**. Changing the format retains the same
+number; typing does not send lens commands. The fields follow sliders and actual
+lens-position updates, and are disabled during autofocus. Aperture raw values
+are not f-numbers; the nearby label still shows the converted f-number.
+Focus runs **Near on the left → Far on the right**: the slider, arrow keys, and
+Near/Far step buttons follow that direction. Lower raw focus numbers mean farther
+focus for the supported lens. The existing raw command ranges are unchanged.
 
 Update/restart `asi-bridge` on each BeagleY before enabling live view; older bridges
 continue to support still capture but will reject the new live command. The versioned

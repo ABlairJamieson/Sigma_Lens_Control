@@ -11,6 +11,9 @@
 #include <QTabWidget>
 #include <QLineEdit>
 #include <QSpinBox>
+#include <QComboBox>
+#include <QSlider>
+#include <QGroupBox>
 #include <QScrollArea>
 #include "LensClient.h"
 #include "DevicePanel.h"
@@ -51,6 +54,54 @@ public:
 class CarrierUiTest: public QObject {
   Q_OBJECT
 private slots:
+  void rawLensEntryAndFocusDirection() {
+    DevicePanel panel;
+    QTcpServer server; QVERIFY(server.listen(QHostAddress::LocalHost));
+    auto lens=panel.findChild<LensClient*>(); QVERIFY(lens);
+    QVERIFY(lens->connectToEndpoint(QString("tcp:127.0.0.1:%1").arg(server.serverPort())));
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto socket=server.nextPendingConnection(); QByteArray commands;
+    connect(socket,&QTcpSocket::readyRead,&server,[&] { commands+=socket->readAll(); });
+    lens->telemetryUpdated({{"ID","1"},{"S","RegularMessaging"},{"F","9000"},{"A","4352"}});
+    auto focus=panel.findChild<QSpinBox*>("focusRawInput");
+    auto aperture=panel.findChild<QSpinBox*>("apertureRawInput");
+    auto format=panel.findChild<QComboBox*>("rawNumberFormat");
+    auto slider=panel.findChild<QSlider*>("focusValueSlider");
+    QVERIFY(focus && aperture && format && slider && focus->isEnabled());
+    auto type=[](QSpinBox* input,const QString& text) {
+      auto edit=input->findChild<QLineEdit*>(); edit->selectAll();
+      QTest::keyClicks(edit,text); QTest::keyClick(edit,Qt::Key_Return);
+    };
+    type(focus,"9100"); type(aperture,"5000");
+    QCOMPARE(slider->value(),9100); QCOMPARE(panel.lensSettings().apertureRaw,5000);
+    format->setCurrentIndex(1);
+    QCOMPARE(focus->value(),9100); QCOMPARE(aperture->value(),5000);
+    QVERIFY(focus->text().startsWith("0x"));
+    type(focus,"0x2330"); type(aperture,"0x1400");
+    QCOMPARE(focus->value(),9008); QCOMPARE(slider->value(),9008);
+    QCOMPARE(aperture->value(),5120);
+    QTest::qWait(30);
+    QVERIFY(!commands.contains("SF ") && !commands.contains("SA "));
+    panel.findChild<QPushButton*>("btn_focusSet")->click();
+    panel.findChild<QPushButton*>("btn_apertureSet")->click();
+    QTRY_VERIFY(commands.contains("SF 9008\n") && commands.contains("SA 5120\n"));
+    QVERIFY(slider->invertedAppearance()); QVERIFY(slider->invertedControls());
+    QTest::keyClick(slider,Qt::Key_Right); QCOMPARE(slider->value(),9007);
+    panel.findChild<QPushButton*>("incrementFocusButton")->click(); QCOMPARE(slider->value(),9006);
+    panel.findChild<QPushButton*>("decrementFocusButton")->click(); QCOMPARE(slider->value(),9007);
+    QCOMPARE(focus->value(),9007);
+    format->setCurrentIndex(0); QCOMPARE(focus->value(),9007);
+    QCOMPARE(focus->displayIntegerBase(),10); QCOMPARE(aperture->displayIntegerBase(),10);
+    slider->setValue(slider->minimum());
+    panel.findChild<QPushButton*>("incrementFocusButton")->click(); QCOMPARE(slider->value(),slider->minimum());
+    if(qEnvironmentVariableIsSet("LENS_SCREENSHOT")) {
+      panel.resize(650,1100); panel.show(); QTest::qWait(30);
+      QVERIFY(panel.findChild<QGroupBox*>("group_lens")->grab().save(qEnvironmentVariable("LENS_SCREENSHOT")));
+    }
+    panel.setAutofocusActive(true); QVERIFY(!focus->isEnabled() && !aperture->isEnabled());
+    panel.setAutofocusActive(false);
+    lens->disconnect();
+  }
   void perCameraPowerAndReadouts() {
     QTemporaryDir settings;
     QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,settings.path());

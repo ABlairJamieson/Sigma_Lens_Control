@@ -24,6 +24,7 @@ class QSpinBox;
 class QDoubleSpinBox;
 class QCheckBox;
 class QPushButton;
+class QComboBox;
 class QLabel;
 class QDialog;
 class QCloseEvent;
@@ -68,6 +69,7 @@ private:
   const QImage& displayedImage() const;
   void showLastCapture();
   QVector<QImage> mPreviewFrames = QVector<QImage>(8);
+  QVector<QRectF> mDetailZoomRegions = QVector<QRectF>(8,QRectF(0,0,1,1));
   QVector<QRectF> mZoomRegions = QVector<QRectF>(8,QRectF(0,0,1,1));
   bool mPreviewPanning = false;
   QLabel* mPanLabel = nullptr;
@@ -80,6 +82,8 @@ private:
   QRectF visibleSensorRegion() const;
   void zoomPreview(QLabel* label, const QPoint& position, double steps);
   void fitPreview();
+  QVector<int> mFocusSizes = QVector<int>(8,0);
+  QComboBox* mFocusSize = nullptr;
   QVector<QPointF> mFocusCenters = QVector<QPointF>(8,QPointF(0.5,0.5));
   QVector<QSize> mSensorSizes = QVector<QSize>(8);
   QVector<QRectF> mFrameRegions = QVector<QRectF>(8,QRectF(0,0,1,1));
@@ -99,9 +103,12 @@ private:
   QString mFocusPrepareToken, mFocusResult;
   void finishAutofocus(const QString& message);
   int mFocusSlot = 0;
+  bool mFineFocus = false;
+  QPushButton* mFineAutofocusButton = nullptr;
   bool mCloseAfterFocus = false;
   void updateLiveSettings();
   void beginAutofocus();
+  void beginFineAutofocus();
   void startLive();
   void renderPreview();
   void openFullscreen();
