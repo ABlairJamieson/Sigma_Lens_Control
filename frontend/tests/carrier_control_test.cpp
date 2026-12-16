@@ -1,4 +1,6 @@
+#include "VersionCheck.h"
 #include <QCheckBox>
+#include <QNetworkInterface>
 #include <QtTest>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -54,6 +56,86 @@ public:
 class CarrierUiTest: public QObject {
   Q_OBJECT
 private slots:
+  void componentComparison() {
+    const QString file = "teensy_bridge.py";
+    QJsonObject bridge{{"state", "running"}, {"files", QJsonObject{{file, VersionCheck::fingerprint(file)}}}};
+    QCOMPARE(VersionCheck::bridge(bridge,file), QString("current"));
+    bridge["state"] = "restart";
+    QCOMPARE(VersionCheck::bridge(bridge,file), QString("restart needed"));
+    bridge["files"] = QJsonObject{{file, QString(64, '0')}};
+    QVERIFY(VersionCheck::bridge(bridge,file).contains("update"));
+    QCOMPARE(VersionCheck::bridge({},file), QString("unknown"));
+    QVERIFY(VersionCheck::firmware("").startsWith("unknown"));
+    QVERIFY(VersionCheck::firmware("1.0.0").startsWith("update"));
+    QVERIFY(!VersionCheck::firmware("99.0.0").startsWith("update"));
+  }
+  void automaticClockSync() {
+    QHostAddress address;
+    for (const auto &ip : QNetworkInterface::allAddresses())
+      if (!ip.isLoopback() && ip.protocol() == QAbstractSocket::IPv4Protocol) { address = ip; break; }
+    if (address.isNull()) QSKIP("No non-loopback IPv4 interface");
+    QTcpServer server;
+    QVERIFY(server.listen(address));
+    QTemporaryDir dir;
+    QFile mock(dir.filePath("ssh"));
+    QVERIFY(mock.open(QIODevice::WriteOnly));
+    mock.write(R"SH(#!/bin/sh
+[ -n "$TEST_CLOCK_HOST" ] || exit 1
+case "$*" in
+  *BatchMode=yes*StrictHostKeyChecking=yes*"$TEST_CLOCK_HOST python3 -IS -")
+    /bin/cat >/dev/null
+    echo '{"host":"pch3","asi":{"state":"stopped"},"firmware":"1.0.0"}'
+    exit 0 ;;
+  *BatchMode=yes*StrictHostKeyChecking=yes*"$TEST_CLOCK_HOST sudo -n /usr/local/sbin/sigma-pch-clock") ;;
+  *) exit 2 ;;
+esac
+echo READY
+read -r host stamp
+[ "$host" = pch3 ] || exit 3
+echo "OK $host $stamp 1234"
+)SH");
+    mock.close();
+    QVERIFY(mock.setPermissions(QFile::ReadOwner|QFile::ExeOwner));
+    DevicePanel panel;
+    panel.setSlotIndex(3);
+    QSignalSpy log(&panel, &DevicePanel::statusMessage);
+    auto lens = panel.findChild<LensClient*>();
+    const auto path = qgetenv("PATH");
+    qputenv("TEST_CLOCK_HOST", address.toString().toLatin1());
+    qputenv("PATH", dir.path().toUtf8());
+    const bool connected = lens->connectToEndpoint(QString("tcp:%1:%2").arg(address.toString()).arg(server.serverPort()));
+    qputenv("PATH", path);
+    qunsetenv("TEST_CLOCK_HOST");
+    QVERIFY(connected);
+    auto verified = [&] {
+      for (const auto &event : log)
+        if (event.at(1).toString().contains("verified (correction 1234 ms)")) return true;
+      return false;
+    };
+    QTRY_VERIFY(verified());
+    auto versions = panel.findChild<QLabel*>("componentVersions");
+    QVERIFY(versions);
+    QTRY_VERIFY(versions->text().contains("Firmware: update 1.0.0"));
+    QVERIFY(versions->text().contains("ASI bridge: stopped"));
+    QVERIFY(versions->text().contains("Teensy bridge: unknown"));
+    lens->telemetryUpdated({{"ID","3"},{"S","RegularMessaging"},{"FW","2.0.0"}});
+    QVERIFY(versions->text().contains("Firmware: 2.0.0 current"));
+    log.clear();
+    qputenv("PATH", dir.path().toUtf8());
+    panel.findChild<QPushButton*>("syncHostClock")->click();
+    qputenv("PATH", path);
+    QTRY_VERIFY(!log.isEmpty());
+    QVERIFY(log.last().at(1).toString().contains("sync failed"));
+    QVERIFY(lens->isConnected());
+    lens->disconnect();
+    QVERIFY(versions->isHidden());
+    qputenv("PATH", dir.path().toUtf8());
+    const bool reconnected = lens->connectToEndpoint(QString("tcp:%1:%2").arg(address.toString()).arg(server.serverPort()));
+    qputenv("PATH", path);
+    QVERIFY(reconnected);
+    QTRY_VERIFY(versions->text().contains("check SSH access"));
+    QVERIFY(lens->isConnected());
+  }
   void rawLensEntryAndFocusDirection() {
     DevicePanel panel;
     QTcpServer server; QVERIFY(server.listen(QHostAddress::LocalHost));

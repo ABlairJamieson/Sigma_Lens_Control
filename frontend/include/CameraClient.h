@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QTcpSocket>
+#include <QHostAddress>
 #include <QByteArray>
 #include <QJsonObject>
 #include <QTimer>
@@ -11,6 +12,7 @@ class CameraClient : public QObject
   Q_OBJECT
 
 public:
+  QString peerHost() const { return mSock ? mSock->peerAddress().toString() : QString(); }
   explicit CameraClient(QObject* parent = nullptr);
 
   bool connectToEndpoint(const QString& endpoint); // tcp:HOST:PORT

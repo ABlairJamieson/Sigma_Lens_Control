@@ -125,6 +125,16 @@ private slots:
   void updateTelemetryUi();
 
 private:
+  void syncHostClock(QString host);
+  void checkVersions(const QString &host);
+  void showVersions();
+  void clearVersionsIfDisconnected();
+  QLabel* mVersions = nullptr;
+  int mVersionGeneration = 0;
+  bool mVersionBusy = false;
+  QString mVersionHost, mVersionError, mLiveFirmware;
+  QJsonObject mVersionReport;
+  bool mClockSyncRunning = false;
   static QString focusToString(uint16_t lensPos);
   static float fNumberFromRaw(uint16_t aperture);
 

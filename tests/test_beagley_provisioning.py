@@ -80,6 +80,7 @@ class BeagleYProvisioning(unittest.TestCase):
         result = subprocess.run(['bash', str(ROOT/'tools/provision_beagley.sh'), '--board-number', '01', '--camera-id', '01', '--gateway', '192.168.50.1', '--dns', '10.51.1.21', '--utc-epoch', '1796932800', '--dry-run'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('pch1', result.stdout)
+        self.assertIn('tools/install_pch_clock.sh', result.stdout)
         self.assertIn('Address=192.168.50.2/24', result.stdout)
         self.assertIn('Gateway=192.168.50.1', result.stdout)
         self.assertIn('--camera-id 1 --prepare-only', result.stdout)

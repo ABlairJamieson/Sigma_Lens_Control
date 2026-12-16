@@ -25,3 +25,4 @@ FORMS += \
 
 
 LIBS += -lz -ltiff
+RESOURCES += version_check.qrc

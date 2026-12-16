@@ -5,6 +5,7 @@
 #include <QTimer>
 #include <QSerialPort>
 #include <QTcpSocket>
+#include <QHostAddress>
 #include <QIODevice>
 #include <QMap>
 #include <QStringList>
@@ -14,6 +15,7 @@ class LensClient : public QObject
   Q_OBJECT
 
 public:
+  QString peerHost() const { return mSock ? mSock->peerAddress().toString() : QString(); }
   explicit LensClient(QObject* parent = nullptr);
 
   bool connectToEndpoint(const QString& endpoint); // serial port name OR tcp:HOST:PORT

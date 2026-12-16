@@ -1,4 +1,8 @@
+#include "VersionCheck.h"
 #include <QSignalBlocker>
+#include <QProcess>
+#include <QDateTime>
+#include <QRegularExpression>
 #include "../include/DevicePanel.h"
 #include "ui_DevicePanel.h"
 
@@ -94,6 +98,13 @@ DevicePanel::DevicePanel(QWidget* parent)
   auto hostDisconnect = new QPushButton("Disconnect host", carrierBox);
   hostConnect->setObjectName("carrierConnect"); hostDisconnect->setObjectName("carrierDisconnect");
   hostButtons->addWidget(hostConnect); hostButtons->addWidget(hostDisconnect);
+  auto syncClock = new QPushButton("Sync host clock", carrierBox);
+  syncClock->setObjectName("syncHostClock");
+  syncClock->setToolTip("Retry automatic SSH clock sync now using workstation time.");
+  hostButtons->addWidget(syncClock);
+  connect(syncClock, &QPushButton::clicked, this, [this] {
+    syncHostClock(ui->edit_host->text().trimmed());
+  });
   carrierLayout->addLayout(hostButtons);
   connect(hostConnect, &QPushButton::clicked, this, [this] {
     saveEndpointSettings();
@@ -102,6 +113,10 @@ DevicePanel::DevicePanel(QWidget* parent)
   });
   connect(hostDisconnect, &QPushButton::clicked, mCarrier, &CameraClient::disconnect);
   connect(mCarrier, &CameraClient::connectedChanged, this, [this, hostConnect, hostDisconnect](bool on) {
+    if (on) {
+      syncHostClock(mCarrier->peerHost());
+      checkVersions(mCarrier->peerHost());
+    } else clearVersionsIfDisconnected();
     hostConnect->setEnabled(!on); hostDisconnect->setEnabled(on);
     if (!on) {
       mCarrierAvailable = false; mCarrierReceivedAt = 0; mCarrierStale = false;
@@ -270,6 +285,12 @@ DevicePanel::DevicePanel(QWidget* parent)
   quickConnect->addWidget(disconnectBoth);
   quickConnect->addStretch();
   ui->verticalLayout->insertLayout(1, quickConnect);
+  mVersions = new QLabel(this);
+  mVersions->setObjectName("componentVersions");
+  mVersions->setTextFormat(Qt::PlainText);
+  mVersions->setWordWrap(true);
+  mVersions->hide();
+  ui->verticalLayout->insertWidget(2, mVersions);
   connect(connectBoth, &QPushButton::clicked, this, [this] {
     if (!lensConnected()) onLensConnectClicked();
     if (!cameraConnected()) onCameraConnectClicked();
@@ -391,6 +412,114 @@ DevicePanel::DevicePanel(QWidget* parent)
 DevicePanel::~DevicePanel()
 {
   delete ui;
+}
+
+void DevicePanel::checkVersions(const QString &host)
+{
+  if (host.isEmpty() || QHostAddress(host).isLoopback()) return;
+  if (mVersionBusy && host == mVersionHost) return;
+  mVersionHost = host;
+  mVersionBusy = true;
+  const int generation = ++mVersionGeneration;
+  mVersionReport = {};
+  mVersionError.clear();
+  mLiveFirmware.clear();
+  mVersions->setStyleSheet("");
+  mVersions->setText("Checking ASI bridge, Teensy bridge and firmware…");
+  mVersions->show();
+  auto ssh = new QProcess(this);
+  auto done = [this, ssh, generation](bool success) {
+    ssh->deleteLater();
+    if (generation != mVersionGeneration) return;
+    mVersionBusy = false;
+    const auto report = QJsonDocument::fromJson(ssh->readAllStandardOutput()).object();
+    if (!success || report.isEmpty()) mVersionError = "check SSH access";
+    else if (report.value("host").toString() != QString("pch%1").arg(mSlotIndex1))
+      mVersionError = "unexpected PCH hostname";
+    else mVersionReport = report;
+    showVersions();
+  };
+  connect(ssh, &QProcess::errorOccurred, this, [done](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart) done(false);
+  });
+  connect(ssh, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this,
+          [done](int code, QProcess::ExitStatus status) { done(code == 0 && status == QProcess::NormalExit); });
+  connect(ssh, &QProcess::started, ssh, [ssh] {
+    ssh->write(VersionCheck::resource("probe"));
+    ssh->closeWriteChannel();
+  });
+  QTimer::singleShot(16000, ssh, [ssh] { if (ssh->state() != QProcess::NotRunning) ssh->kill(); });
+  ssh->start("ssh", {"-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=5",
+                     "-oForwardAgent=no", "photogrammetry@" + host, "python3", "-IS", "-"});
+}
+
+void DevicePanel::showVersions()
+{
+  if (mVersionBusy || mVersionHost.isEmpty()) return;
+  const auto asi = VersionCheck::bridge(mVersionReport.value("asi").toObject(), "asi_bridge.py");
+  const auto teensy = VersionCheck::bridge(mVersionReport.value("teensy").toObject(), "teensy_bridge.py");
+  const auto fw = VersionCheck::firmware(mLiveFirmware.isEmpty() ?
+      mVersionReport.value("firmware").toString() : mLiveFirmware);
+  const bool current = asi == "current" && teensy == "current" && fw.endsWith(" current");
+  QString summary = QString("ASI bridge: %1  ·  Teensy bridge: %2  ·  Firmware: %3").arg(asi, teensy, fw);
+  if (!mVersionError.isEmpty()) summary += " — " + mVersionError;
+  mVersions->setStyleSheet(current ? "" : "background:#fff0cb;color:#653900;padding:4px;font-weight:600;");
+  mVersions->setText(summary);
+  mVersions->setToolTip(mVersionHost + " — Compared with this frontend build. Bridge identifiers are file hashes. Reconnect to recheck.");
+  emit statusMessage(mSlotIndex1, mVersionHost + " " + summary);
+}
+
+void DevicePanel::clearVersionsIfDisconnected()
+{
+  if (mLens->isConnected() || mCam->isConnected() || mCarrier->isConnected()) return;
+  ++mVersionGeneration;
+  mVersionBusy = false;
+  mVersionHost.clear();
+  mVersions->hide();
+}
+
+void DevicePanel::syncHostClock(QString host)
+{
+  if (host.startsWith("tcp:", Qt::CaseInsensitive))
+    host = host.section(':', 1, 1);
+  if (mClockSyncRunning || QHostAddress(host).isLoopback() || !QRegularExpression("^[a-zA-Z0-9][a-zA-Z0-9.-]*$").match(host).hasMatch())
+    return;
+
+  const QString name = QString("pch%1").arg(mSlotIndex1);
+  auto ssh = new QProcess(this);
+  mClockSyncRunning = true;
+  auto finish = [this, ssh, host](const QString &result) {
+    mClockSyncRunning = false;
+    ssh->deleteLater();
+    emit statusMessage(mSlotIndex1, "Clock " + host + ": " + result);
+  };
+  connect(ssh, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
+    if (error == QProcess::FailedToStart) finish("cannot start SSH");
+  });
+  // Sample after authentication so connection latency is excluded.
+  connect(ssh, &QProcess::readyReadStandardOutput, this, [ssh, name] {
+    if (!ssh->property("sent").toBool() && ssh->canReadLine() && ssh->readLine().trimmed() == "READY") {
+      ssh->setProperty("sent", true);
+      ssh->write(name.toLatin1() + " " + QByteArray::number(QDateTime::currentMSecsSinceEpoch()) + "\n");
+      ssh->closeWriteChannel();
+    }
+  });
+  connect(ssh, qOverload<int,QProcess::ExitStatus>(&QProcess::finished), this,
+          [ssh, name, finish](int code, QProcess::ExitStatus status) {
+    const auto fields = ssh->readAllStandardOutput().trimmed().split(' ');
+    if (status == QProcess::NormalExit && code == 0 && fields.size() == 4 &&
+        fields[0] == "OK" && fields[1] == name.toLatin1() &&
+        qAbs(QDateTime::currentMSecsSinceEpoch() - fields[2].toLongLong()) <= 2000) {
+      finish(QString("verified (correction %1 ms)").arg(fields[3].toLongLong()));
+    } else {
+      finish("sync failed. Check SSH keys and PCH clock installation. " +
+             QString::fromUtf8(ssh->readAllStandardError()).trimmed().section('\n', -1).left(180));
+    }
+  });
+  QTimer::singleShot(12000, ssh, [ssh] { if (ssh->state() != QProcess::NotRunning) ssh->kill(); });
+  ssh->start("ssh", {"-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                     "-oConnectTimeout=5", "-oForwardAgent=no", "photogrammetry@" + host,
+                     "sudo", "-n", "/usr/local/sbin/sigma-pch-clock"});
 }
 
 void DevicePanel::setSlotIndex(int idx1_based)
@@ -898,6 +1027,10 @@ void DevicePanel::onApplyTelemetryInterval()
 // -------- LensClient signals --------
 void DevicePanel::onLensConnectedChanged(bool connected, const QString& label)
 {
+  if (connected && label == "TCP") {
+    syncHostClock(mLens->peerHost());
+    checkVersions(mLens->peerHost());
+  } else clearVersionsIfDisconnected();
   mConnectedLensEndpoint = connected ? lensEndpoint() : QString();
   setLensUiConnected(connected);
 
@@ -933,6 +1066,11 @@ void DevicePanel::onLensTelemetryUpdated(const QMap<QString, QString>& kv)
 {
   if (mLens->isConnected()) emit environmentReading(mSlotIndex1, mConnectedLensEndpoint, kv);
   if (kv.contains("ID") && kv.contains("S")) {
+    if (!mVersionHost.isEmpty() && mLens->peerHost() == mVersionHost &&
+        kv.value("FW", "unknown") != mLiveFirmware) {
+      mLiveFirmware = kv.value("FW", "unknown");
+      showVersions();
+    }
     mTelemetrySnapshot = QJsonObject();
     for (auto it = kv.constBegin(); it != kv.constEnd(); ++it) mTelemetrySnapshot[it.key()] = it.value();
     mTelemetryTimestamp = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
@@ -1005,6 +1143,10 @@ void DevicePanel::onLensStatusMessage(const QString& msg)
 // -------- CameraClient signals --------
 void DevicePanel::onCameraConnectedChanged(bool connected)
 {
+  if (connected) {
+    syncHostClock(mCam->peerHost());
+    checkVersions(mCam->peerHost());
+  } else clearVersionsIfDisconnected();
   mConnectedCameraEndpoint = connected ? mCam->endpoint() : QString();
   if (!connected) {
     mCameraDiagnostics = {};

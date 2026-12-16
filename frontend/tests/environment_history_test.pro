@@ -8,3 +8,4 @@ SOURCES += ../src/AutofocusController.cpp ../src/LiveViewClient.cpp ../src/Senso
 FORMS += ../src/MainWindow.ui ../src/DevicePanel.ui
 
 LIBS += -lz -ltiff
+RESOURCES += ../version_check.qrc

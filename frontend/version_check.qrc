@@ -1,0 +1,7 @@
+<RCC><qresource prefix="/versions">
+  <file alias="probe">src/probe_versions.py</file>
+  <file alias="asi_bridge.py">../asi_bridge/asi_bridge.py</file>
+  <file alias="beagley_temperature.py">../asi_bridge/beagley_temperature.py</file>
+  <file alias="teensy_bridge.py">../teensy_bridge/teensy_bridge.py</file>
+  <file alias="release">../tools/firmware-release.json</file>
+</qresource></RCC>
