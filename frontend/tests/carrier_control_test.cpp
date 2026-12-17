@@ -21,7 +21,7 @@
 
 class FakeBridge : public QTcpServer {
 public:
-  bool enabled=false, supported=true;
+  bool enabled=false, supported=true, legacyStatus=false;
   int powerCommands=0, cameraStatusCommands=0, carrierCommands=0;
   FakeBridge() {
     listen(QHostAddress::LocalHost);
@@ -42,6 +42,7 @@ public:
               {"camera_12V",QJsonObject{{"load_V",enabled?12.22:0.0},{"current_A",0.21}}},
               {"system_5V",QJsonObject{{"load_V",5.17},{"current_A",0.20}}},
               {"temperature",QJsonObject{{"temperature_C",22.25}}}};
+            if (legacyStatus && cmd=="status") reply.remove("cmd");
             socket->write(QJsonDocument(reply).toJson(QJsonDocument::Compact)+"\n");
           }
         });
@@ -54,6 +55,21 @@ public:
 class CarrierUiTest: public QObject {
   Q_OBJECT
 private slots:
+  void legacyCameraStatusEnablesCapture() {
+    FakeBridge bridge; bridge.enabled=true; bridge.supported=false; bridge.legacyStatus=true;
+    DevicePanel panel;
+    auto cam=panel.findChild<CameraClient*>("cameraClient"); QVERIFY(cam);
+    QSignalSpy ready(cam,&CameraClient::cameraReadyChanged);
+    QVERIFY(cam->connectToEndpoint(bridge.endpoint()));
+    QTRY_VERIFY(!ready.isEmpty());
+    QTRY_VERIFY(ready.last().at(0).toBool());
+    QVERIFY(panel.findChild<QPushButton*>("btn_capture")->isEnabled());
+    bridge.enabled=false;
+    cam->requestStatus();
+    QTRY_VERIFY(!ready.last().at(0).toBool());
+    QVERIFY(!panel.findChild<QPushButton*>("btn_capture")->isEnabled());
+    cam->disconnect();
+  }
   void rawLensEntryAndFocusDirection() {
     DevicePanel panel;
     QTcpServer server; QVERIFY(server.listen(QHostAddress::LocalHost));

@@ -366,7 +366,9 @@ void CameraClient::onReadyRead()
     const bool ok = obj.value("ok").toBool(false);
 
     if (cmd == "status" || cmd == "carrier_read" || obj.contains("connected")) mStatusPending = false;
-    if (cmd == "status" || cmd == "carrier_read") {
+    // Older ASI bridges return status without a command field.
+    const bool legacyStatus = cmd.isEmpty() && ok && obj.value("connected").isBool();
+    if (cmd == "status" || cmd == "carrier_read" || legacyStatus) {
       mCameraReady = obj.value("connected").toBool(false);
       emit cameraReadyChanged(mCameraReady);
       if (!obj.value("carrier").isObject())
