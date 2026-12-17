@@ -75,6 +75,7 @@ def configure_overlay():
 
 
 def finish_base_setup():
+    run('bash', ROOT / 'tools/install_pch_clock.sh')
     run('systemctl', 'enable', '--now', 'ssh.service')
     run('systemctl', 'enable', 'fake-hwclock.service')
     run('fake-hwclock', 'save')
@@ -109,7 +110,7 @@ def main():
             'Clone into /home/photogrammetry/Sigma_Lens_Control first')
     if args.base_only:
         run('apt-get', 'update')
-        run('apt-get', 'install', '-y', 'git', 'openssh-server', 'ca-certificates',
+        run('apt-get', 'install', '-y', 'git', 'sudo', 'openssh-server', 'ca-certificates',
             'python3-venv', 'python3-pip', 'device-tree-compiler',
             'fake-hwclock', 'usbutils')
         run('usermod', '-aG', 'dialout', 'photogrammetry')
@@ -136,7 +137,7 @@ def main():
     rules = sdk / 'lib/asi.rules'
     require(rules.is_file(), f'Missing vendor udev rules: {rules}')
     run('apt-get', 'update')
-    run('apt-get', 'install', '-y', 'git', 'openssh-server', 'ca-certificates',
+    run('apt-get', 'install', '-y', 'git', 'sudo', 'openssh-server', 'ca-certificates',
         'python3-venv', 'python3-pip', 'python3-numpy', 'python3-opencv',
         'python3-serial', 'device-tree-compiler', 'fake-hwclock', 'usbutils')
     run('runuser', '-u', 'photogrammetry', '--', sys.executable,

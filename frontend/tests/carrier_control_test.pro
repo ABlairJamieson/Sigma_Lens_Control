@@ -5,3 +5,4 @@ SOURCES += carrier_control_test.cpp ../src/DevicePanel.cpp ../src/CameraClient.c
 HEADERS += ../include/DevicePanel.h ../include/CameraClient.h ../include/LensClient.h
 FORMS += ../src/DevicePanel.ui
 LIBS += -lz -ltiff
+RESOURCES += ../version_check.qrc

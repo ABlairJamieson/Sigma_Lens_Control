@@ -208,3 +208,45 @@ If a configuration change must be undone, review and restore the corresponding
 `.before-sigma-provision` backup, then reload/reconfigure networkd or reload/restart
 systemd services as appropriate. The scripts do not automatically roll back a
 partially completed installation.
+
+## Offline PCH clock synchronization
+
+On a successful TCP lens, camera or host connection, SigmaControl uses the
+workstation's UTC time. Check the workstation clock before deployment.
+A difference over one second steps the PCH system clock in either direction,
+including on reconnect. Allow the clock verification message before recording.
+This is for coarse timestamp alignment, not synchronized exposures.
+The Power + Connection button retries the same operation. A failed SSH check
+does not disconnect a camera. No internet or new listening port is required.
+
+BeagleY and CM5 installers install the helper. For existing hosts, copy
+tools/install_pch_clock.sh and tools/pch_clock.py into the same directory
+on the PCH and run `sudo bash install_pch_clock.sh` there once.
+From the DAQ, verify the host fingerprint and configure key login for each
+address (e.g. `ssh-copy-id photogrammetry@192.168.50.4` if needed).
+Check with `ssh -oBatchMode=yes photogrammetry@192.168.50.4 hostname`.
+The name must match the slot, e.g. pch3. Keep private keys on the DAQ.
+
+Only the installed root-owned helper can run passwordlessly under this rule.
+It accepts no command arguments, reads one hostname and timestamp from stdin,
+and changes only the system clock. Anyone with access to the photogrammetry
+account can change that clock. To revoke, remove /etc/sudoers.d/99-sigma-pch-clock
+and /usr/local/sbin/sigma-pch-clock as root.
+
+## Component checks on connection
+
+The frontend compares each PCH with the files included at frontend build time.
+Refresh the workstation checkout and rebuild to pick up new references. No
+Internet connection, sudo or new PCH software is required for the check.
+The frontend uses the same trusted SSH key as clock sync and runs a read-only
+Python probe. It checks the active systemd processes, hashes their Python
+files, and looks for recent firmware telemetry from the running Teensy bridge.
+Live lens telemetry takes precedence. If the journal is unavailable, connect
+the lens and wait for a status frame.
+
+An amber line under the connection buttons identifies differences or missing
+information. A differing bridge may be older, newer, or locally modified.
+Check the displayed file hash prefixes before replacing local edits. A restart
+warning means files appear newer than the service process. The check covers
+bridge code and firmware, not systemd permissions or installed hardware.
+Reconnect to check again. No update is installed by the check.

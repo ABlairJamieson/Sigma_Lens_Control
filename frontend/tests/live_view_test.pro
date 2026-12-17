@@ -5,3 +5,4 @@ SOURCES += live_view_test.cpp ../src/MainWindow.cpp ../src/AutofocusController.c
 HEADERS += ../include/MainWindow.h ../include/AutofocusController.h ../include/LiveViewClient.h ../include/SensorLog.h ../include/EnvironmentHistory.h ../include/DevicePanel.h ../include/CameraClient.h ../include/LensClient.h
 FORMS += ../src/DevicePanel.ui ../src/MainWindow.ui
 LIBS += -lz -ltiff
+RESOURCES += ../version_check.qrc

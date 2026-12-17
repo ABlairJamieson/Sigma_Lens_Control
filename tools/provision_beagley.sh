@@ -96,7 +96,9 @@ else
 fi
 log "Installing Debian packages"
 run "${SUDO[@]}" apt-get update
-run "${SUDO[@]}" apt-get install -y python3-venv python3-opencv python3-numpy python3-serial python3-smbus systemd udev git ca-certificates
+run "${SUDO[@]}" apt-get install -y python3-venv python3-opencv python3-numpy python3-serial python3-smbus systemd udev git ca-certificates openssh-server sudo
+run "${SUDO[@]}" systemctl enable --now ssh.service
+run "${SUDO[@]}" bash "$REPO_ROOT/tools/install_pch_clock.sh"
 
 log "Staging latest published Teensy release (no upload)"
 run python3 "$REPO_ROOT/tools/update_teensy.py" --camera-id "$CAMERA_ID" --prepare-only
