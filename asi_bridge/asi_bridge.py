@@ -369,9 +369,9 @@ class ASIBridge:
                 self.live_restarts = 0
             self.stop_video()
             width, height = int(self.info["MaxWidth"]), int(self.info["MaxHeight"])
-            ratio = max(width / max_width, height / max_height)
-            supported = [int(b) for b in self.info.get("SupportedBins", [1]) if int(b) > 0]
-            bins = max([b for b in supported if b <= ratio] or [1]) if mode == "full" else 1
+            # Binned RAW8 can sum/clip pixels, changing brightness relative to
+            # unbinned stills. Acquire at bin 1 and average only when resizing.
+            bins = 1
             roi_w = (width // bins if mode == "full" else min(width, 1024)) // 8 * 8
             roi_h = (height // bins if mode == "full" else min(height, 768)) // 2 * 2
             self.cam.set_roi_format(width=roi_w, height=roi_h,
@@ -473,7 +473,7 @@ class ASIBridge:
         acquisition_ms = (processing_started-acquisition_started)*1000
         sensor_h, sensor_w = frame.shape[:2]
         # Score the selected sensor region in both views, before resize/JPEG.
-        # Full view may be binned; autofocus always switches to the unbinned ROI.
+        # Both views are unbinned; autofocus uses a smaller sensor ROI.
         region = self.live_region
         left = max(0, int((score_left-region["x"])*sensor_w/region["width"]))
         top = max(0, int((score_top-region["y"])*sensor_h/region["height"]))

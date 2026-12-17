@@ -365,14 +365,14 @@ as part of normal provisioning.
 ## Adjustable live view and focus frames
 
 Live exposure/gain changes no longer restart video; unchanged controls are cached.
-`live_frame` accepts `view_mode: "full"` (default, binned full field) or `"focus"`
+`live_frame` accepts `view_mode: "full"` (default, unbinned full field, resized in software) or `"focus"`
 (unbinned ROI up to 1024×768, aligned to sensor requirements). Optional
 `focus_token` is a string up to 80 characters: a new nonempty token restarts the
 video stream and discards two startup frames. Retry budgets persist across SDK
 timeouts. Use a unique token after each acknowledged/settled lens move.
 
 Additional response fields: `view_mode`, `focus_token`, `focus_score` (Tenengrad
-energy from the central 80% of the selected ROI before resize/JPEG; full view may be binned), `mean_level`,
+energy from the central 80% of the selected ROI before resize/JPEG; full view is resized only after scoring), `mean_level`,
 `saturated_fraction`, sensor ROI dimensions `sensor_w`, `sensor_h`, and
 `acquisition_ms`/`processing_ms` for SDK read and image-processing times.
 Exposure/gain report SDK-confirmed control values; an already queued sensor frame
@@ -400,7 +400,7 @@ context crop. Do not assume these rectangles are identical. Focus mode retains
 its aligned, unbinned context acquisition up to 1024×768, while sharpness,
 mean level and saturation for a small selection use exactly the requested square,
 without the legacy 10% inset. Size changes alone do not restart acquisition.
-Full mode can be binned; actual autofocus must use focus mode for pixel-level
+Full mode is resized for display; actual autofocus must use focus mode for pixel-level
 scoring. Existing callers omitting `focus_size` retain the wide-region behavior.
 
 Averaged fine focus: `focus_average` accepts integer `1` (default) or `8`.
@@ -413,3 +413,7 @@ one bounded request budget (at most 25 seconds), discards partial sums on timeou
 and does not reuse data across requests or focus tokens. Normal live requests
 remain single-frame unless explicitly asked to average. Frontend fine AF selects
 50×50 and 8 frames, then returns to ordinary preview after finishing.
+
+Full-field live view uses bin 1 to avoid RAW8 binning brightness gain/clipping.
+It keeps the requested exposure/gain and uses area averaging for display resizing.
+This increases USB readout relative to binned preview and can reduce frame rate.

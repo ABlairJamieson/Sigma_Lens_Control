@@ -22,8 +22,9 @@ SDK control transactions. The displayed fps measures delivered frame intervals. 
 SDK frame-read time, image processing/JPEG time, request round trip and payload
 size; these help separate camera/host work from network/display costs.
 
-Full view uses the largest advertised binning that does not exceed the requested
-scale, then reduces the image for display. Fullscreen can request a larger image
+Full view acquires unbinned RAW8 and averages pixels when reducing the image for
+display, preserving brightness relative to unbinned captures without binning gain.
+Full-field sensor transfer is larger and frame rate may be lower. Fullscreen can request a larger image
 and therefore more processing/transfer. Focus detail and autofocus read the
 selected unbinned sensor ROI, up to 1024×768 pixels. The smaller region reduces
 transfer size and retains fine detail for scoring.
@@ -42,7 +43,7 @@ The yellow box marks the selected region; its screen size changes with the previ
 scale, but its sensor size stays fixed. At sensor edges it is clamped and aligned
 to the SDK's 8-pixel X / 2-pixel Y grid. Smaller sensors use the largest fitting ROI.
 The sharpness readout follows this region in both views, using its central 80%.
-Full view can be binned, so compare scores within one view mode/scale. Autofocus
+Compare scores within one view mode/scale. Autofocus
 always uses the unbinned crop.
 
 Right-click inside the image to centre the ROI. Each camera slot retains its own
@@ -265,7 +266,7 @@ no hidden 10% border inset. Gradients use only this patch, so surrounding featur
 cannot contribute. Boxes clamp at sensor edges without rounding their size to
 camera ROI alignment. Selections are remembered per slot during the GUI session.
 
-The full-field preview may still be binned: use focus detail to judge individual
+The full-field preview is resized for display: use focus detail to judge individual
 sensor pixels. Autofocus always acquires unbinned detail frames. Small boxes need
 adequate target texture and exposure; an empty/flat/dark/saturated patch can still
 fail the existing contrast checks. A narrower box isolates a target but does not

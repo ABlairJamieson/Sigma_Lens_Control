@@ -118,6 +118,18 @@ class Server:
 
 
 class CameraFeatures(unittest.TestCase):
+    def test_full_preview_preserves_unbinned_exposure_at_small_display_sizes(self):
+        b = bridge(); owner = MemoryConnection()
+        self.assertIsNone(b.live_frame({"max_width":160,"max_height":120,
+                                       "exposure_us":10000,"gain":0}, owner))
+        self.assertEqual(b.cam.roi, [640,480,1,SDK.ASI_IMG_RAW8])
+        header, payload = bytes(owner.data).split(b"\n",1)
+        self.assertEqual(json.loads(header)["exposure_us"],10000)
+        image = cv2.imdecode(np.frombuffer(payload,dtype=np.uint8),cv2.IMREAD_GRAYSCALE)
+        self.assertEqual(image.shape,(120,160))
+        self.assertAlmostEqual(float(image.mean()),128,delta=1)
+
+
     def test_diagnostics_partial_controls_and_temperature_units(self):
         b = bridge()
         b.controls = {"Temperature": {"ControlType": 8},
